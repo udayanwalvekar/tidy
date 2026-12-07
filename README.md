@@ -41,7 +41,7 @@ In the built-in Terminal app, it types Claude Code's own `/rename` and `/color` 
 
 A chat that is not ready is tried again every 15 seconds for 10 minutes, then reported as not done. A chat you set to `/color default` counts as coloured.
 
-In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is typed: their screens can't be read safely from outside. `/tidy` leaves each of those chats its name and colour in `~/.claude/tidy/mailbox.json`, and the tidy plugin in that chat, which looks at the file every 3 seconds, runs the same `/rename` and `/color` itself once the chat is idle. A chat that has set a name or colour meanwhile keeps its own. Such a chat needs tidy loaded: one opened before tidy was installed gets it after `/reload-plugins`, and until then it is reported as not done. Chats with no terminal at all (the desktop app, scripts) are left alone.
+In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is typed: their screens can't be read safely from outside. `/tidy` leaves each of those chats its name and colour in `~/.claude/tidy/mailbox.json`, and the tidy plugin in that chat, which looks at the file every 3 seconds, runs the same `/rename` and `/color` itself once the chat is idle. A chat that has set a name or colour meanwhile keeps its own. Such a chat needs this version of tidy loaded: one opened before it gets it after `/reload-plugins`. Until then the run does not wait for it: it is reported as not done after about 15 seconds, while a chat that has tidy but is busy is waited for. Chats with no terminal at all (the desktop app, scripts) are left alone.
 
 ## Good to know
 
@@ -49,7 +49,7 @@ In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is ty
 - **It stays out of the conversation.** `/tidy` writes nothing into the chat you type it in, so that chat's Claude never sees it and carries on with what it was doing. Its notes are toasts in the corner.
 - **It never waits.** Typed mid-reply, it runs at once; it does not queue behind the reply.
 - **One run at a time.** A second `/tidy` while one is working says so and leaves the first to finish.
-- **Its own files** live in `~/.claude/tidy/`: `last.json` (what the last run did), `log.txt`, and a lock and `mailbox.json` while it runs.
+- **Its own files** live in `~/.claude/tidy/`: `last.json` (what the last run did), `log.txt`, and, while it runs, a lock, `mailbox.json` and `seen/` (one empty file per chat that has seen the mailbox).
 - **See the plan without typing anything:** `python3 -I worker/tidy.py --dry-run` from the plugin's folder.
 
 ## Tested

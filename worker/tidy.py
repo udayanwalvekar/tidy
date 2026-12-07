@@ -26,6 +26,10 @@ chats, picked at random between equals.
   tidy.py --self <id>   what that one chat lacks, as JSON (the chat then sets it itself)
   tidy.py --mail <id>   that chat's share of the running /tidy, as JSON (it sets it itself)
   tidy.py --where       the mailbox file's path
+
+A chat with the mailbox watcher leaves an empty file named after itself in seen/ (next
+to the mailbox) as soon as it sees a run's mailbox, busy or not. A chat that leaves none
+(opened before this version, not reloaded) is not waited for.
 """
 import glob
 import json
@@ -56,6 +60,7 @@ VERIFY_FOR = 5.0
 SETTLE = 1.0     # two empty reads this far apart before typing
 MAX_TYPES = 2    # never type the same command into one chat more than twice
 MAX_FOOTER = 12  # lines Claude Code draws under its input box (mode line, agents)
+ANSWER_FOR = 10  # a mailbox chat that has not said it watches the mailbox is given up on at the first look after this (~15 s)
 
 RULE_EDGE = re.compile(r"^\s*[─━]{3}.*[─━]\s*$")
 DIALOG = re.compile(r"^\s*(\d+\.|[›>»])\s|Do you want|Esc to cancel|Enter to (confirm|select)")
@@ -369,6 +374,15 @@ def make_plan(rng=random):
 
 # ---------- mailbox (chats outside Terminal) ----------
 
+def seen_dir():
+    return os.path.join(os.path.dirname(MAILBOX), "seen")
+
+
+def watching(sid):
+    """That chat has seen this run's mailbox: it has the watcher, so it is worth waiting for."""
+    return bool(re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid)) and os.path.exists(os.path.join(seen_dir(), sid))
+
+
 def post_mail(actions, until):
     """Leave each mailbox chat its share of this run, readable until `until`."""
     chats = {}
@@ -376,6 +390,7 @@ def post_mail(actions, until):
         if a.get("via") == "mailbox":
             chats.setdefault(a["sid"], {})[a["cmd"]] = a["value"]
     os.makedirs(os.path.dirname(MAILBOX), exist_ok=True)
+    shutil.rmtree(seen_dir(), ignore_errors=True)  # only this run's answers count
     tmp = MAILBOX + ".tmp"
     with open(tmp, "w") as f:
         json.dump({"until": until, "chats": chats}, f)
@@ -387,6 +402,7 @@ def clear_mail():
         os.remove(MAILBOX)
     except OSError:
         pass
+    shutil.rmtree(seen_dir(), ignore_errors=True)
 
 
 def mail_plan(sid):
@@ -430,10 +446,20 @@ def describe(act):
     return f"{act['label']}: {'name' if act['cmd'] == 'rename' else 'colour'} {act['value']}"
 
 
+def gave_up(act):
+    if act["via"] == "tab":
+        return "never free: busy typing, a question on screen, or not taking it"
+    if watching(act["sid"]):
+        return "the chat did not set it: busy all along, or it did not take"
+    return "that chat needs /reload-plugins or a restart to take it"
+
+
 def execute(actions, log=print):
     done, skipped = [], []
     pending = [dict(a, typed=0) for a in actions]
-    end = time.time() + RETRY_FOR
+    dropped = []  # mailbox chats given up on early; one may still set its share before the end
+    begun = time.time()
+    end = begun + RETRY_FOR
     while pending:
         live, left = agents(), []
         for act in pending:
@@ -452,6 +478,9 @@ def execute(actions, log=print):
             if (act["cmd"] == "rename" and custom) or (act["cmd"] == "color" and colour):
                 continue  # someone named or coloured it meanwhile: theirs stands
             if act["via"] == "mailbox":
+                if not watching(act["sid"]) and time.time() - begun >= ANSWER_FOR:
+                    dropped.append(act)
+                    continue
                 left.append(act)  # the chat sets it itself; wait for it
                 continue
             if act["typed"] >= MAX_TYPES:
@@ -471,13 +500,16 @@ def execute(actions, log=print):
                 left.append(act)
         pending = left
         if pending and time.time() >= end:
-            skipped += [f"{describe(a)} (" + ("the chat did not set it: busy all along, or it needs /reload-plugins"
-                                              if a["via"] == "mailbox" else
-                                              "never free: busy typing, a question on screen, or not taking it")
-                        + ")" for a in pending]
+            skipped += [f"{describe(a)} ({gave_up(a)})" for a in pending]
             break
         if pending:
             time.sleep(RETRY_EVERY)
+    for act in dropped:
+        custom, _, colour = chat_state(act["sid"])
+        if (custom if act["cmd"] == "rename" else colour) == act["value"]:
+            done.append(describe(act))
+        else:
+            skipped.append(f"{describe(act)} ({gave_up(act)})")
     return done, skipped
 
 
