@@ -60,7 +60,7 @@ VERIFY_FOR = 5.0
 SETTLE = 1.0     # two empty reads this far apart before typing
 MAX_TYPES = 2    # never type the same command into one chat more than twice
 MAX_FOOTER = 12  # lines Claude Code draws under its input box (mode line, agents)
-ANSWER_FOR = 10  # a mailbox chat that has not said it watches the mailbox by then is not waited for
+ANSWER_FOR = 10  # a mailbox chat that has not said it watches the mailbox is given up on at the first look after this (~15 s)
 
 RULE_EDGE = re.compile(r"^\s*[─━]{3}.*[─━]\s*$")
 DIALOG = re.compile(r"^\s*(\d+\.|[›>»])\s|Do you want|Esc to cancel|Enter to (confirm|select)")
@@ -450,13 +450,14 @@ def gave_up(act):
     if act["via"] == "tab":
         return "never free: busy typing, a question on screen, or not taking it"
     if watching(act["sid"]):
-        return "the chat was busy all along"
+        return "the chat did not set it: busy all along, or it did not take"
     return "that chat needs /reload-plugins or a restart to take it"
 
 
 def execute(actions, log=print):
     done, skipped = [], []
     pending = [dict(a, typed=0) for a in actions]
+    dropped = []  # mailbox chats given up on early; one may still set its share before the end
     begun = time.time()
     end = begun + RETRY_FOR
     while pending:
@@ -478,7 +479,7 @@ def execute(actions, log=print):
                 continue  # someone named or coloured it meanwhile: theirs stands
             if act["via"] == "mailbox":
                 if not watching(act["sid"]) and time.time() - begun >= ANSWER_FOR:
-                    skipped.append(f"{what} (that chat needs /reload-plugins or a restart to take it)")
+                    dropped.append(act)
                     continue
                 left.append(act)  # the chat sets it itself; wait for it
                 continue
@@ -503,6 +504,12 @@ def execute(actions, log=print):
             break
         if pending:
             time.sleep(RETRY_EVERY)
+    for act in dropped:
+        custom, _, colour = chat_state(act["sid"])
+        if (custom if act["cmd"] == "rename" else colour) == act["value"]:
+            done.append(describe(act))
+        else:
+            skipped.append(f"{describe(act)} ({gave_up(act)})")
     return done, skipped
 
 

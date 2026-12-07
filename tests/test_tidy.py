@@ -142,6 +142,24 @@ t0 = tidy.time.time()
 done, skipped = tidy.execute(mail, log=lambda s: None)
 check("watcher: waited for", tidy.time.time() - t0 >= 0.3, True)
 check("watcher: reported busy", len(skipped) == len(mail) and all("busy all along" in s for s in skipped), True)
+# A chat given up on that still sets its share before the run ends counts as done.
+shutil.rmtree(tidy.seen_dir())
+tidy.RETRY_FOR, tidy.ANSWER_FOR = 5, 0
+looks = []
+
+
+def late_state(sid):
+    """Unnamed when the run looks; named by the time it writes its report."""
+    looks.append(sid)
+    return ("Late name" if len(looks) > 1 else None), "Chat bot bridge", None
+
+
+real_state, tidy.chat_state = tidy.chat_state, late_state
+late = [dict(name_act, value="Late name")]
+done, skipped = tidy.execute(late, log=lambda s: None)
+check("given up on, set anyway: done", (len(done), skipped), (1, []))
+tidy.chat_state = real_state
+tidy.RETRY_FOR = 0.3
 # Only this run's answers count: a new mailbox and the end of a run both wipe them.
 tidy.post_mail(mail, until=tidy.time.time() + 60)
 check("new run: old answers gone", tidy.watching("s-no-tab"), False)

@@ -68,6 +68,7 @@ let mailSeen = 0
 // The run waits only for chats that say they watch the mailbox (an empty file in seen/,
 // left once per mailbox, busy or not); one opened before this version never says so.
 let answered = ''
+let answering = false
 let mailBusy = false
 let watching = false
 // A command run mid-turn waits for the turn's end, after the person may have set their own.
@@ -81,22 +82,30 @@ async function idle($: EngineInterface): Promise<boolean> {
   return status ? status === 'idle' : true
 }
 
+// Its own guard: saying so never waits behind a share being applied.
+async function answer($: EngineInterface): Promise<void> {
+  if (answering) return
+  answering = true
+  try {
+    const { mtimeMs } = await $.fs.stat(mailbox)
+    const sid = await $.session.id()
+    if (answered === `${sid} ${mtimeMs}`) return
+    await $.fs.write(mailbox.replace(/[^/]+$/, `seen/${sid}`), '')
+    answered = `${sid} ${mtimeMs}`
+  } catch {
+    // no mailbox (no run going), or the write failed: said again next tick
+  } finally {
+    answering = false
+  }
+}
+
 async function checkMail($: EngineInterface, python: string): Promise<void> {
-  if (mailBusy) return
+  if (mailBusy || checking || inTurn) return
   mailBusy = true
   try {
     const { mtimeMs } = await $.fs.stat(mailbox)
-    if (mtimeMs === mailSeen) return
+    if (mtimeMs === mailSeen || !(await idle($))) return
     const sid = await $.session.id()
-    if (answered !== `${sid} ${mtimeMs}`) {
-      try {
-        await $.fs.write(mailbox.replace(/[^/]+$/, `seen/${sid}`), '')
-        answered = `${sid} ${mtimeMs}`
-      } catch {
-        // said again next tick; the share below does not depend on it
-      }
-    }
-    if (checking || !(await idle($))) return
     const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
       timeoutMs: 15000,
     })
@@ -138,7 +147,11 @@ async function watchMail($: EngineInterface): Promise<void> {
   } catch {
     return
   }
-  if (mailbox) $.clock.every(MAIL_EVERY_MS, () => void checkMail($, python))
+  if (mailbox)
+    $.clock.every(MAIL_EVERY_MS, () => {
+      void answer($)
+      void checkMail($, python)
+    })
 }
 
 export const register: Register = on => {
