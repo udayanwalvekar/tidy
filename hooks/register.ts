@@ -65,6 +65,9 @@ async function tidySelf($: EngineInterface): Promise<void> {
 // Look at the mailbox only when it changes; apply this chat's share once per change.
 let mailbox = ''
 let mailSeen = 0
+// The run waits only for chats that say they watch the mailbox (an empty file in seen/,
+// left once per mailbox, busy or not); one opened before this version never says so.
+let answered = ''
 let mailBusy = false
 let watching = false
 // A command run mid-turn waits for the turn's end, after the person may have set their own.
@@ -79,12 +82,21 @@ async function idle($: EngineInterface): Promise<boolean> {
 }
 
 async function checkMail($: EngineInterface, python: string): Promise<void> {
-  if (mailBusy || checking || inTurn) return
+  if (mailBusy) return
   mailBusy = true
   try {
     const { mtimeMs } = await $.fs.stat(mailbox)
-    if (mtimeMs === mailSeen || !(await idle($))) return
+    if (mtimeMs === mailSeen) return
     const sid = await $.session.id()
+    if (answered !== `${sid} ${mtimeMs}`) {
+      try {
+        await $.fs.write(mailbox.replace(/[^/]+$/, `seen/${sid}`), '')
+        answered = `${sid} ${mtimeMs}`
+      } catch {
+        // said again next tick; the share below does not depend on it
+      }
+    }
+    if (checking || !(await idle($))) return
     const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
       timeoutMs: 15000,
     })

@@ -127,6 +127,30 @@ done, skipped = tidy.execute(mail, log=lambda s: None)
 check("mailbox: landed counts as done", [d.split(":")[1].strip() for d in done], [f"name {name_act['value']}"])
 check("mailbox: not taken is reported", len(skipped) == 1 and "/reload-plugins" in skipped[0], True)
 
+# A chat that never says it watches the mailbox (opened before this version) is not waited for.
+fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", None))
+tidy.RETRY_FOR, tidy.ANSWER_FOR = 5, 0
+t0 = tidy.time.time()
+done, skipped = tidy.execute(mail, log=lambda s: None)
+check("no watcher: not waited for", tidy.time.time() - t0 < 1, True)
+check("no watcher: told to reload", len(skipped) == len(mail) and all("/reload-plugins" in s for s in skipped), True)
+# One that says so is waited for, and reported as busy if it never got to it.
+os.makedirs(tidy.seen_dir(), exist_ok=True)
+open(os.path.join(tidy.seen_dir(), "s-no-tab"), "w").close()
+tidy.RETRY_FOR = 0.3
+t0 = tidy.time.time()
+done, skipped = tidy.execute(mail, log=lambda s: None)
+check("watcher: waited for", tidy.time.time() - t0 >= 0.3, True)
+check("watcher: reported busy", len(skipped) == len(mail) and all("busy all along" in s for s in skipped), True)
+# Only this run's answers count: a new mailbox and the end of a run both wipe them.
+tidy.post_mail(mail, until=tidy.time.time() + 60)
+check("new run: old answers gone", tidy.watching("s-no-tab"), False)
+os.makedirs(tidy.seen_dir(), exist_ok=True)
+open(os.path.join(tidy.seen_dir(), "s-no-tab"), "w").close()
+tidy.clear_mail()
+check("run over: answers gone", os.path.exists(tidy.seen_dir()), False)
+tidy.ANSWER_FOR = 10
+
 # One failed chat listing (claude timed out) drops no one as "closed": they wait for the next look.
 real_agents, tidy.agents = tidy.agents, lambda: {}
 done, skipped = tidy.execute(mail, log=lambda s: None)
