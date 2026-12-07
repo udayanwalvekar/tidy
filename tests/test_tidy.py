@@ -71,20 +71,80 @@ fake = {
     "s-untitled": ("/dev/ttys4", (None, None, None)),
     "s-no-tab": ("/dev/ttys9", (None, "Chat bot bridge", None)),
     "s-default": ("/dev/ttys5", ("kept", "Some title", "default")),
+    "s-headless": (None, (None, "Background job", None)),
 }
 tidy.agents = lambda: {sid: {"pid": i, "name": sid} for i, sid in enumerate(fake)}
 tidy.proc = lambda pid: (list(fake.values())[pid][0], True)
 tidy.chat_state = lambda sid: fake[sid][1]
+real_ttys = tidy.terminal_ttys
 tidy.terminal_ttys = lambda: {"/dev/ttys1", "/dev/ttys2", "/dev/ttys3", "/dev/ttys4", "/dev/ttys5"}
 actions, notes, total = tidy.make_plan(random.Random(2))
 got = sorted((a["sid"], a["cmd"]) for a in actions)
 check("plan", got, sorted([("s-named", "color"), ("s-bare", "rename"), ("s-bare", "color"),
-                           ("s-untitled", "color")]))
-check("plan name", [a["value"] for a in actions if a["cmd"] == "rename"], ["Refactor payment"])
+                           ("s-untitled", "color"), ("s-no-tab", "rename"), ("s-no-tab", "color")]))
+check("plan names", [a["value"] for a in actions if a["cmd"] == "rename"], ["Refactor payment", "Chat bot bridge"])
 check("plan avoids orange", any(a["value"] == "orange" for a in actions if a["cmd"] == "color"), False)
-check("no tab noted", any("not in a Terminal tab" in n for n in notes), True)
 check("untitled noted", any("no usable title" in n for n in notes), True)
-check("total in tabs", total, 5)
+check("total open chats", total, 6)
+check("no terminal: left alone", any(a["sid"] == "s-headless" for a in actions), False)
+check("no terminal: noted", any("not in a terminal" in n for n in notes), True)
+
+# A chat outside Terminal (Ghostty, iTerm, tmux) is never typed into: it gets its share by mailbox.
+outside = sorted((a["cmd"], a["via"]) for a in actions if a["sid"] == "s-no-tab")
+check("outside Terminal: by mailbox", outside, [("color", "mailbox"), ("rename", "mailbox")])
+check("in a tab: typed", {a["via"] for a in actions if a["sid"] != "s-no-tab"}, {"tab"})
+check("outside Terminal: not left alone", any("not in a Terminal tab" in n for n in notes), False)
+check("colours across all open chats", len({a["value"] for a in actions if a["cmd"] == "color"}), 4)
+
+# The mailbox: a chat takes only its own share, only while the run lasts, only what it still lacks.
+import shutil
+import tempfile
+MAILDIR = tempfile.mkdtemp()
+tidy.MAILBOX = os.path.join(MAILDIR, "mailbox.json")
+check("mail: no mailbox", tidy.mail_plan("s-no-tab"), {})
+mail = [a for a in actions if a["via"] == "mailbox"]
+tidy.post_mail(mail, until=tidy.time.time() + 60)
+check("mail: its share", tidy.mail_plan("s-no-tab"), {a["cmd"]: a["value"] for a in mail})
+check("mail: another chat's share is not its", tidy.mail_plan("s-untitled"), {})
+fake["s-no-tab"] = ("/dev/ttys9", ("mine", "Chat bot bridge", None))
+check("mail: named meanwhile keeps its name", sorted(tidy.mail_plan("s-no-tab")), ["color"])
+fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", "red"))
+check("mail: coloured meanwhile keeps its colour", sorted(tidy.mail_plan("s-no-tab")), ["rename"])
+fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", None))
+check("mail: a bad id gets nothing", tidy.mail_plan("../x"), {})
+tidy.post_mail(mail, until=tidy.time.time() - 1)
+check("mail: run over", tidy.mail_plan("s-no-tab"), {})
+tidy.clear_mail()
+check("mail: cleared", os.path.exists(tidy.MAILBOX), False)
+
+# The run waits for a mailbox chat to set its share, and never types into it.
+tidy.RETRY_FOR, tidy.RETRY_EVERY, tidy.VERIFY_FOR = 0.3, 0.05, 0.05
+tidy.type_into = lambda tty, text: FAILS.append(f"typed {text!r} into {tty}")
+tidy.ready = lambda act: True
+name_act = next(a for a in mail if a["cmd"] == "rename")
+fake["s-no-tab"] = ("/dev/ttys9", (name_act["value"], "Chat bot bridge", None))
+done, skipped = tidy.execute(mail, log=lambda s: None)
+check("mailbox: landed counts as done", [d.split(":")[1].strip() for d in done], [f"name {name_act['value']}"])
+check("mailbox: not taken is reported", len(skipped) == 1 and "/reload-plugins" in skipped[0], True)
+
+# One failed chat listing (claude timed out) drops no one as "closed": they wait for the next look.
+real_agents, tidy.agents = tidy.agents, lambda: {}
+done, skipped = tidy.execute(mail, log=lambda s: None)
+check("listing failed: none called closed", any("chat closed" in s for s in skipped), False)
+check("listing failed: still waited for", len(skipped), len(mail))
+tidy.agents = real_agents
+shutil.rmtree(MAILDIR)
+
+# Terminal not running: no AppleScript at all (it would open Terminal).
+osa = []
+real_run, tidy.run = tidy.run, lambda argv, timeout=15: osa.append(argv) or ("/usr/bin/login\n" if argv[0] == tidy.PS else "")
+check("Terminal not running: no tabs", real_ttys(), set())
+check("Terminal not running: not asked", [a for a in osa if a[0] == tidy.OSA], [])
+tidy.run = lambda argv, timeout=15: ("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n"
+                                     if argv[0] == tidy.PS else "/dev/ttys1\n")
+check("Terminal running: its tabs", real_ttys(), {"/dev/ttys1"})
+tidy.run = real_run
+fake["s-no-tab"] = ("/dev/ttys9", (None, "Chat bot bridge", None))
 check("/color default is his choice", any(a["sid"] == "s-default" for a in actions), False)
 
 # One chat tidying itself after its replies: only what it lacks, never a name another chat has.

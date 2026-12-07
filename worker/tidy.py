@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-"""/tidy worker: a short name and a /color for every open Claude Code chat in macOS Terminal.
+"""/tidy worker: a short name and a /color for every open Claude Code chat.
 
 A chat that already has a name keeps it (a /rename, --name, or an earlier tidy), and a
 chat that already has a colour keeps it (/color default counts as a choice). Only the
@@ -13,6 +13,10 @@ the bottom-most thing on screen and empty on two reads a second apart: never ove
 half-typed text, never into a question or a permission dialog. A chat that is not
 ready is tried again every 15 s for 10 minutes.
 
+A chat outside Terminal (Ghostty, iTerm, tmux, an editor) is never typed into: its
+share goes in a mailbox file for the run, and the tidy plugin in that chat sets it
+with the same /rename and /color once the chat is idle.
+
 Names: a short form (18 characters or so) of Claude's own title for the chat, made
 unique among the open chats. Colours: the least-used of the eight among the open
 chats, picked at random between equals.
@@ -20,6 +24,8 @@ chats, picked at random between equals.
   tidy.py --detach      plan, print one line, do the typing in the background
   tidy.py --dry-run     print the plan only, type nothing
   tidy.py --self <id>   what that one chat lacks, as JSON (the chat then sets it itself)
+  tidy.py --mail <id>   that chat's share of the running /tidy, as JSON (it sets it itself)
+  tidy.py --where       the mailbox file's path
 """
 import glob
 import json
@@ -38,6 +44,7 @@ STATE = os.path.join(CONFIG, "tidy")
 STATUS = os.path.join(STATE, "last.json")
 LOCK = os.path.join(STATE, "run.lock")
 LOG = os.path.join(STATE, "log.txt")
+MAILBOX = os.path.join(STATE, "mailbox.json")
 OSA = "/usr/bin/osascript"
 PS = "/bin/ps"
 
@@ -207,8 +214,15 @@ return "NO-TAB"
 end run'''
 
 
+def terminal_running():
+    """This user's Terminal is open (another login's Terminal would not answer ours)."""
+    return any(line.endswith("/Terminal.app/Contents/MacOS/Terminal") for line in run([PS, "-xo", "comm="]).splitlines())
+
+
 def terminal_ttys():
-    """Every tty that has a Terminal tab."""
+    """Every tty that has a Terminal tab; none, without opening Terminal, when it is not running."""
+    if not terminal_running():
+        return set()
     script = '''tell application "Terminal"
 set out to ""
 repeat with w in windows
@@ -320,17 +334,23 @@ def self_plan(sid, rng=random):
 
 
 def make_plan(rng=random):
-    """What to type where. Returns (actions, notes, chats in Terminal tabs)."""
+    """What to set where. Returns (actions, notes, open chats).
+
+    A chat in a Terminal tab is typed into ("tab"); any other gets its share by mailbox.
+    """
     ttys = terminal_ttys()
     actions, notes = [], []
     chats = open_chats()
     used = [c["colour"] for c in chats if c["colour"]]
     taken = [c["custom"] for c in chats if c["custom"]]
-    in_tabs = [c for c in chats if c["tty"] in ttys]
     for c in chats:
-        if c not in in_tabs and (not c["custom"] or not c["colour"]):
-            notes.append(f"{c['label']}: not in a Terminal tab, left alone")
-    for c in in_tabs:
+        c["via"] = "tab" if c["tty"] in ttys else "mailbox"
+    left_alone = [c for c in chats if not c["tty"]]
+    for c in left_alone:
+        if not c["custom"] or not c["colour"]:
+            notes.append(f"{c['label']}: not in a terminal, left alone")
+    chats = [c for c in chats if c["tty"]]
+    for c in chats:
         if c["custom"]:
             continue
         name = unique_name(c["title"], taken) if c["title"] else ""
@@ -339,12 +359,57 @@ def make_plan(rng=random):
             continue
         taken.append(name)
         actions.append({"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "rename",
-                        "value": name, "label": c["label"]})
-    need = [c for c in in_tabs if not c["colour"]]
+                        "value": name, "label": c["label"], "via": c["via"]})
+    need = [c for c in chats if not c["colour"]]
     for c, colour in zip(need, pick_colours(used, len(need), rng)):
         actions.append({"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "color",
-                        "value": colour, "label": c["label"]})
-    return actions, notes, len(in_tabs)
+                        "value": colour, "label": c["label"], "via": c["via"]})
+    return actions, notes, len(chats)
+
+
+# ---------- mailbox (chats outside Terminal) ----------
+
+def post_mail(actions, until):
+    """Leave each mailbox chat its share of this run, readable until `until`."""
+    chats = {}
+    for a in actions:
+        if a.get("via") == "mailbox":
+            chats.setdefault(a["sid"], {})[a["cmd"]] = a["value"]
+    os.makedirs(os.path.dirname(MAILBOX), exist_ok=True)
+    tmp = MAILBOX + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"until": until, "chats": chats}, f)
+    os.replace(tmp, MAILBOX)
+
+
+def clear_mail():
+    try:
+        os.remove(MAILBOX)
+    except OSError:
+        pass
+
+
+def mail_plan(sid):
+    """This chat's share of the running /tidy, less anything it has set meanwhile."""
+    if not re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid):
+        return {}
+    try:
+        with open(MAILBOX) as f:
+            box = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(box, dict) or time.time() > float(box.get("until") or 0):
+        return {}
+    share = (box.get("chats") or {}).get(sid) or {}
+    if not share:
+        return {}
+    custom, _, colour = chat_state(sid)
+    out = {}
+    if isinstance(share.get("rename"), str) and not custom:
+        out["rename"] = clean_name(share["rename"])
+    if share.get("color") in COLOURS and not colour:
+        out["color"] = share["color"]
+    return out
 
 
 # ---------- typing ----------
@@ -373,12 +438,22 @@ def execute(actions, log=print):
         live, left = agents(), []
         for act in pending:
             what = describe(act)
+            if not live:
+                left.append(act)  # the chat list did not load this round: look again, drop no one
+                continue
             if act["sid"] not in live:
                 skipped.append(f"{what} (chat closed)")
                 continue
             custom, _, colour = chat_state(act["sid"])
+            if act["via"] == "mailbox" and (custom if act["cmd"] == "rename" else colour) == act["value"]:
+                done.append(what)
+                log(f"{time.strftime('%H:%M:%S')} done {what}")
+                continue
             if (act["cmd"] == "rename" and custom) or (act["cmd"] == "color" and colour):
                 continue  # someone named or coloured it meanwhile: theirs stands
+            if act["via"] == "mailbox":
+                left.append(act)  # the chat sets it itself; wait for it
+                continue
             if act["typed"] >= MAX_TYPES:
                 skipped.append(f"{what} (typed twice, did not take)")
                 continue
@@ -396,8 +471,10 @@ def execute(actions, log=print):
                 left.append(act)
         pending = left
         if pending and time.time() >= end:
-            skipped += [f"{describe(a)} (never free: busy typing, a question on screen, or not taking it)"
-                        for a in pending]
+            skipped += [f"{describe(a)} (" + ("the chat did not set it: busy all along, or it needs /reload-plugins"
+                                              if a["via"] == "mailbox" else
+                                              "never free: busy typing, a question on screen, or not taking it")
+                        + ")" for a in pending]
             break
         if pending:
             time.sleep(RETRY_EVERY)
@@ -462,7 +539,7 @@ def summary_line(actions, total):
     names = sum(a["cmd"] == "rename" for a in actions)
     colours = sum(a["cmd"] == "color" for a in actions)
     if not actions:
-        return f"Nothing to do: all {total} open chats in Terminal already have a name and a colour."
+        return f"Nothing to do: all {total} open chats already have a name and a colour."
     parts = []
     if names:
         parts.append(f"naming {names}")
@@ -487,11 +564,18 @@ def main():
         sid = args[i + 1] if i + 1 < len(args) else ""
         print(json.dumps(self_plan(sid) if re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid) else {}))
         return 0
+    if "--mail" in args:
+        i = args.index("--mail")
+        print(json.dumps(mail_plan(args[i + 1] if i + 1 < len(args) else "")))
+        return 0
+    if "--where" in args:
+        print(MAILBOX)
+        return 0
     if "--dry-run" in args:
         actions, notes, total = make_plan()
         print(summary_line(actions, total))
         for a in actions:
-            print(f"  {a['label']} ({a['tty']}): /{a['cmd']} {a['value']}")
+            print(f"  {a['label']} ({a['tty'] if a['via'] == 'tab' else 'by mailbox'}): /{a['cmd']} {a['value']}")
         for n in notes:
             print(f"  note: {n}")
         return 0
@@ -504,9 +588,12 @@ def main():
         started = time.time()
         line = summary_line(actions, total)
         write_status(started=started, finished=None if actions else started, line=None)
+        if any(a["via"] == "mailbox" for a in actions):
+            post_mail(actions, until=started + RETRY_FOR)
         print(line)
         print(f"status={STATUS}", flush=True)
     except BaseException:
+        clear_mail()
         drop_lock()
         raise
     if not actions:
@@ -542,6 +629,7 @@ def main():
         print(line, flush=True)
     finally:
         write_status(started=started, finished=time.time(), line=line, done=done, skipped=skipped + notes)
+        clear_mail()
         drop_lock()
     return 0
 

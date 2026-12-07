@@ -8,11 +8,15 @@ import type { EngineInterface, Register } from 'claude-code'
 // background, which types /rename and /color into every open chat that lacks a name or a
 // colour. What it says goes in toasts, not in the command's output: an output row is shown
 // only when the turn ends, and the chat's model reads it (seen 6 Dec 2026).
+//
+// A chat outside Terminal (Ghostty, iTerm, tmux) can't be typed into safely, so the worker
+// leaves its share in a mailbox file; every chat watches that file and sets its own share.
 const PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
 const WATCH_MS = 11 * 60 * 1000
 const EVERY_MS = 5000
 
 const AFTER_REPLIES = 3
+const MAIL_EVERY_MS = 3000
 
 type Status = { started?: number; finished?: number | null; line?: string | null }
 type SelfPlan = { rename?: string; color?: string }
@@ -34,7 +38,7 @@ let settled = false
 let checking = false
 
 async function tidySelf($: EngineInterface): Promise<void> {
-  if (settled || checking) return
+  if (settled || checking || mailBusy) return
   checking = true
   try {
     if ((await $.session.turns()) < AFTER_REPLIES) return
@@ -58,8 +62,81 @@ async function tidySelf($: EngineInterface): Promise<void> {
   }
 }
 
+// Look at the mailbox only when it changes; apply this chat's share once per change.
+let mailbox = ''
+let mailSeen = 0
+let mailBusy = false
+let watching = false
+// A command run mid-turn waits for the turn's end, after the person may have set their own.
+let inTurn = false
+
+// Between turns, with no background agent and no question open. The session's own state
+// also covers what inTurn misses: a turn already running when the plugin (re)loaded.
+async function idle($: EngineInterface): Promise<boolean> {
+  if (inTurn) return false
+  const status = (await $.session.info()).state?.status
+  return status ? status === 'idle' : true
+}
+
+async function checkMail($: EngineInterface, python: string): Promise<void> {
+  if (mailBusy || checking || inTurn) return
+  mailBusy = true
+  try {
+    const { mtimeMs } = await $.fs.stat(mailbox)
+    if (mtimeMs === mailSeen || !(await idle($))) return
+    const sid = await $.session.id()
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
+      timeoutMs: 15000,
+    })
+    const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
+    // Each on its own: a name that fails does not hold back the colour. Anything not set
+    // is looked at again next tick, and --mail then gives only what is still missing.
+    let all = true
+    for (const command of ['rename', 'color'] as const) {
+      const args = share[command]
+      if (!args) continue
+      if (!(await idle($))) {
+        all = false
+        break
+      }
+      try {
+        await $.command.run({ command, args })
+      } catch {
+        all = false
+      }
+    }
+    if (all) mailSeen = mtimeMs
+  } catch {
+    // no mailbox (no run going), or this look failed: the next tick looks again
+  } finally {
+    mailBusy = false
+  }
+}
+
+async function watchMail($: EngineInterface): Promise<void> {
+  if (watching) return
+  watching = true
+  const python = await findPython($)
+  if (!python) return
+  try {
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--where'], {
+      timeoutMs: 15000,
+    })
+    mailbox = r.stdout.trim()
+  } catch {
+    return
+  }
+  if (mailbox) $.clock.every(MAIL_EVERY_MS, () => void checkMail($, python))
+}
+
 export const register: Register = on => {
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) inTurn = true
+    return next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) inTurn = false
     const done = await next(e)
     if (!e.agentId && !settled) $.clock.after(1000, () => void tidySelf($))
     return done
@@ -72,6 +149,7 @@ export const register: Register = on => {
       immediate: true,
       isTerminalOnly: true,
     })
+    if (e.isInteractive) $.clock.after(1000, () => void watchMail($)) // not in -p or SDK runs
     return next(e)
   })
 
