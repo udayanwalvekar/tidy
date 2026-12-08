@@ -117,6 +117,7 @@ test('the namer: clean names, no repeats, at most 7 words', () => {
 
 test('the ✦ sits left of the name when it fits, at the right end when not', () => {
   expect(chipPlace('Spring sale invite email', 40)).toEqual({ text: '  ✦ ', hot: ' ✦ open ', right: 27 })
+  expect(chipPlace('Spring sale invite email', 40, 'close').hot).toBe(' ✦ close ')
   expect(chipPlace('Goa trip with four friends in January on a budget', 40)).toEqual({ text: '✦', hot: '✦', right: 0 })
   expect(cells('Plan 日本')).toBe(9) // wide characters take two cells
   expect(chipPlace('日本 trip', 40).right).toBe(cells('日本 trip') + 3)
@@ -295,5 +296,9 @@ test('the ✦ turns over and says "open" under the pointer, and back when it lea
   expect(await drawn()).toContain('✦ open')
   await beside.pointer({ type: 'leave', x: 1, y: 0 })
   expect(await drawn()).not.toContain('open')
+  await beside.pointer({ type: 'move', x: 1, y: 0 })
+  expect(await drawn()).toContain('✦ open')
+  await beside.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
+  expect(await drawn()).not.toContain('open') // a press puts it out: it can't stick after a click
   await beside.unmount()
 })

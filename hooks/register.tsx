@@ -684,7 +684,9 @@ export const register: Register = (on, options) => {
   // may open it in a window under 144 columns; a close by the mod keeps that.
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE && e.origin?.kind === 'person') {
-      $.clock.after(0, () => void closePanel($).catch(() => undefined))
+      // Whatever tidy thought was open: it is closed now, and by tidy.
+      await update($, panel, (p): Panel => ({ ...p, shown: 'none' })).catch(() => undefined)
+      $.clock.after(0, () => void $.ui.close({ id: PANE }).catch(() => undefined))
       return { value: undefined } // answered here: Claude Code's own close doesn't run
     }
     const done = await next(e)
@@ -715,14 +717,15 @@ export const register: Register = (on, options) => {
     if (e.surface !== 'terminal') return next(e)
     const l = await read($, label)
     if (!l.name || !CHAT_COLOURS.includes(l.colour)) return next(e)
-    // Never hidden: it is the only way in. While the one-time row shows above the prompt, the
-    // line it sits on is one row further down from where the drawing is anchored.
-    const down = (await read($, panel)).shown === 'ask' ? -3 : -2
-    const { text, hot, right } = chipPlace(l.name, e.props.floatColumns)
+    // Never hidden and never moved: it is the only way in. (While the one-time row shows above
+    // the prompt, the ✦ floats a row above the line; whether that row really drew can't be
+    // known here, and a ✦ placed for it would sink into the message box when it didn't.)
+    const shown = (await read($, panel)).shown
+    const { text, hot, right } = chipPlace(l.name, e.props.floatColumns, shown === 'none' ? 'open' : 'close')
     const { Box, Client } = $.ui.resolve(e)
     return (
       <Box width={0}>
-        <Box position="absolute" anchor="above" bottom={down} right={right}>
+        <Box position="absolute" anchor="above" bottom={-2} right={right}>
           <Client key="chip" module="./chip.tsx" props={{ text, hot, bg: `${l.colour}_FOR_SUBAGENTS_ONLY` }} />
         </Box>
       </Box>
