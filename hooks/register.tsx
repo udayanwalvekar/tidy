@@ -1,0 +1,753 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren } from 'claude-code'
+
+import type { Label, Live, Panel } from '../types'
+import { CHAT_COLOURS, SCHEMA, SYSTEM, chipPlace, cleanName, namerPrompt, ownSections, panelSections, parseReading, uniqueName } from './namer'
+import type { Context, Reading, Section } from './namer'
+
+// Also, on its own: once Claude has given a chat its 2nd reply, a chat with no name or no
+// colour gives itself the missing ones (his call: after a few replies, 6 Dec 2026; 2 not 3, 8 Dec
+// 2026). It runs Claude Code's own /rename and /color in that chat, no typing.
+//
+// Names come from Sonnet, which reads the chat (his first messages, the latest ones) and says
+// what it is making or doing in 1 to 7 words (his call, 8 Dec 2026: "get the chats to be sent
+// to Sonnet ... it should tell what they are building"). Without an answer, a short form of
+// Claude's own title, as before.
+//
+// /tidy: runs at once, even mid-turn (immediate). It names the chats that have no name with
+// Sonnet, then starts worker/tidy.py in the background, which types /rename and /color into
+// every open chat that lacks a name or a colour. What it says goes in toasts, not in the
+// command's output: an output row is shown only when the turn ends, and the chat's model reads
+// it (seen 6 Dec 2026).
+//
+// A chat outside Terminal (Ghostty, iTerm, tmux) can't be typed into safely, so the worker
+// leaves its share in a mailbox file; every chat watches that file and sets its own share.
+//
+// The panel: a click on the chat's name on the prompt's top rule (no command: his call, 8 Dec 2026) opens a pane beside
+// the chat with what this chat is building and names that fit it; a press renames.
+const PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
+const WATCH_MS = 11 * 60 * 1000
+const EVERY_MS = 5000
+
+const AFTER_REPLIES = 2
+const MAIL_EVERY_MS = 3000
+const LABEL_EVERY_MS = 4000
+
+const NAMER = 'sonnet'
+const PANE = 'tidy-name'
+
+type Status = { started?: number; finished?: number | null; line?: string | null }
+type SelfPlan = { rename?: string; color?: string }
+const EMPTY_PANEL: Panel = {
+  status: 'empty', asked: '', building: '', where: '', onYou: [], left: [], extra: [], options: [],
+  turns: -1, readAt: 0, why: '', shown: 'none',
+}
+// A read older than this is read again on open, even with no new reply: helpers move on mid-reply.
+const STALE_MS = 3 * 60 * 1000
+const LIVE_EVERY_MS = 4000
+
+function readOf(got: Reading): Pick<Panel, 'status' | 'asked' | 'building' | 'where' | 'onYou' | 'left' | 'extra' | 'why'> {
+  return { status: 'ready', asked: got.asked, building: got.building, where: got.status, onYou: got.onYou, left: got.left, extra: got.extra, why: '' }
+}
+
+// His panel, from his plugin options (the config menu): which sections, in what order, and
+// questions of his own. Set when the module loads; a change there reloads it.
+let sections: Section[] = panelSections('')
+let own: { title: string; question: string }[] = []
+
+async function now($: EngineInterface): Promise<number> {
+  return Number(await $.clock.now())
+}
+
+// Change a tag when that atom's type changes (see types/index.d.ts).
+const label = atom({ plugin: 'tidy', key: 'label' } as const, { name: '', colour: '' } as Label, {
+  shape: 'label-1',
+})
+const panel = atom(
+  { plugin: 'tidy', key: 'panel' } as const,
+  EMPTY_PANEL,
+  { shape: 'panel-4' },
+)
+const live = atom(
+  { plugin: 'tidy', key: 'live' } as const,
+  { state: 'idle', waitingFor: '', agents: [], at: 0 } as Live,
+  { shape: 'live-2' },
+)
+
+async function findPython($: EngineInterface): Promise<string> {
+  for (const p of PYTHONS) {
+    try {
+      await $.fs.stat(p)
+      return p
+    } catch {
+      // not here; try the next
+    }
+  }
+  return ''
+}
+
+async function worker($: EngineInterface, args: string[], timeoutMs = 15000): Promise<string> {
+  const python = await findPython($)
+  if (!python) return ''
+  const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, ...args], { timeoutMs })
+  return r.stdout.trim()
+}
+
+// ---------- the namer ----------
+
+async function readChat($: EngineInterface, c: Context, taken: readonly string[]): Promise<Reading | null> {
+  if (!c.first?.length && !c.recent?.length && !c.title) return null
+  const r = await $.model.complete({
+    model: NAMER,
+    system: SYSTEM,
+    prompt: namerPrompt(c, taken),
+    maxTokens: 700,
+    effort: 'low',
+    schema: SCHEMA,
+    timeoutMs: 45000,
+  })
+  return r.isAnswered ? parseReading(r.text) : null
+}
+
+// Run Claude Code's own /rename or /color in this chat, then read back what the chat now has:
+// a command a mod runs is not heard by the command.run hooks below (only typed ones are), it
+// waits for the reply under way to end, and Claude Code refuses a name another chat has.
+async function apply($: EngineInterface, command: 'rename' | 'color', args: string): Promise<void> {
+  await $.command.run({ command, args })
+  await loadLabel($)
+}
+
+// ---------- this chat names itself ----------
+
+// This chat already has its name and colour (or never gets them): stop checking.
+let settled = false
+let checking = false
+// Sonnet's read of this chat, kept for a retry when the chat got busy before it could be used.
+let pendingSelf: { sid: string; got: Reading | null; fallback: string } | null = null
+
+async function tidySelf($: EngineInterface): Promise<void> {
+  if (settled || checking || mailBusy) return
+  checking = true
+  try {
+    const turns = await $.session.turns()
+    if (turns < AFTER_REPLIES) return
+    const sid = await $.session.id()
+    const out = await worker($, ['--self', sid])
+    if (!out && !(await findPython($))) {
+      settled = true
+      return
+    }
+    const plan = JSON.parse(out || '{}') as SelfPlan
+    if (plan.rename) {
+      // Sonnet's name if it answers, else the short form of Claude's title the worker gave.
+      if (pendingSelf?.sid !== sid) {
+        const ctx = JSON.parse((await worker($, ['--context', sid])) || '{}') as Context
+        ctx.questions = own.map(o => o.question)
+        const got = await readChat($, ctx, ctx.taken ?? []).catch(() => null)
+        pendingSelf = { sid, got: got && { ...got, others: fits(got.others, ctx.taken ?? []) }, fallback: plan.rename }
+      }
+      // The read took seconds: only name the chat it was read for, only if it is still unnamed,
+      // and only between replies (a rename asked mid-reply lands after it, over his own).
+      const again = JSON.parse((await worker($, ['--self', sid])) || '{}') as SelfPlan
+      if ((await $.session.id()) !== sid || !(await idle($))) return
+      const { got, fallback } = pendingSelf
+      if (again.rename) {
+        const taken = JSON.parse((await worker($, ['--context', sid])) || '{}').taken ?? []
+        await apply($, 'rename', (got && uniqueName(got.name, taken)) || fallback)
+        if (got) {
+          const at = await now($)
+          await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options: got.others, turns, readAt: at }))
+        }
+      }
+      plan.color = again.color
+    }
+    if (plan.color && (await idle($))) await apply($, 'color', plan.color)
+    settled = true
+    pendingSelf = null
+  } catch {
+    // try again after the next reply
+  } finally {
+    checking = false
+  }
+}
+
+// Names that another open chat already has are no use: Claude Code refuses them.
+function fits(names: readonly string[], taken: readonly string[]): string[] {
+  const low = new Set(taken.map(t => t.toLowerCase()))
+  return names.filter(n => !low.has(n.toLowerCase()))
+}
+
+// ---------- the mailbox (chats outside Terminal) ----------
+
+// Look at the mailbox only when it changes; apply this chat's share once per change.
+let mailbox = ''
+let mailSeen = 0
+// The run waits only for chats that say they watch the mailbox (an empty file in seen/,
+// left once per mailbox, busy or not); one opened before this version never says so.
+let answered = ''
+let answering = false
+let mailBusy = false
+let watching = false
+// A command run mid-turn waits for the turn's end, after the person may have set their own.
+let inTurn = false
+
+// Between turns, with no background agent and no question open. The session's own state
+// also covers what inTurn misses: a turn already running when the plugin (re)loaded.
+async function idle($: EngineInterface): Promise<boolean> {
+  if (inTurn) return false
+  const status = (await $.session.info()).state?.status
+  return status ? status === 'idle' : true
+}
+
+// Its own guard: saying so never waits behind a share being applied.
+async function answer($: EngineInterface): Promise<void> {
+  if (answering) return
+  answering = true
+  try {
+    const { mtimeMs } = await $.fs.stat(mailbox)
+    const sid = await $.session.id()
+    if (answered === `${sid} ${mtimeMs}`) return
+    await $.fs.write(mailbox.replace(/[^/]+$/, `seen/${sid}`), '')
+    answered = `${sid} ${mtimeMs}`
+  } catch {
+    // no mailbox (no run going), or the write failed: said again next tick
+  } finally {
+    answering = false
+  }
+}
+
+async function checkMail($: EngineInterface, python: string): Promise<void> {
+  if (mailBusy || checking || inTurn) return
+  mailBusy = true
+  try {
+    const { mtimeMs } = await $.fs.stat(mailbox)
+    if (mtimeMs === mailSeen || !(await idle($))) return
+    const sid = await $.session.id()
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--mail', sid], {
+      timeoutMs: 15000,
+    })
+    const share = JSON.parse(r.stdout.trim() || '{}') as SelfPlan
+    // Each on its own: a name that fails does not hold back the colour. Anything not set
+    // is looked at again next tick, and --mail then gives only what is still missing.
+    let all = true
+    for (const command of ['rename', 'color'] as const) {
+      const args = share[command]
+      if (!args) continue
+      if (!(await idle($))) {
+        all = false
+        break
+      }
+      try {
+        await apply($, command, args)
+      } catch {
+        all = false
+      }
+    }
+    if (all) mailSeen = mtimeMs
+  } catch {
+    // no mailbox (no run going), or this look failed: the next tick looks again
+  } finally {
+    mailBusy = false
+  }
+}
+
+async function watchMail($: EngineInterface): Promise<void> {
+  if (watching) return
+  watching = true
+  const python = await findPython($)
+  if (!python) return
+  try {
+    const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, '--where'], {
+      timeoutMs: 15000,
+    })
+    mailbox = r.stdout.trim()
+  } catch {
+    return
+  }
+  if (mailbox)
+    $.clock.every(MAIL_EVERY_MS, () => {
+      void answer($)
+      void checkMail($, python)
+    })
+}
+
+// ---------- the clickable name and the panel ----------
+
+// The name file Claude Code keeps beside the transcript: read on a timer, as a name can come
+// from elsewhere too (agent view, another tool). Colour comes from /color, heard below.
+let nameFile = ''
+let nameSeen = -1
+
+async function loadLabel($: EngineInterface): Promise<void> {
+  try {
+    const sid = await $.session.id()
+    const got = JSON.parse((await worker($, ['--label', sid])) || '{}') as { name?: string; colour?: string }
+    await update($, label, () => ({ name: got.name ?? '', colour: got.colour ?? '' }))
+    const { transcriptPath } = await $.session.info()
+    if (transcriptPath) nameFile = transcriptPath.replace(/\.jsonl$/, '/custom-title.json')
+  } catch {
+    // no python or no transcript yet: the name shows unclickable until /rename or /color
+  }
+}
+
+async function watchName($: EngineInterface): Promise<void> {
+  if (!nameFile) return
+  try {
+    const { mtimeMs } = await $.fs.stat(nameFile)
+    if (mtimeMs === nameSeen) return
+    nameSeen = mtimeMs
+    const name = (JSON.parse(await $.fs.read(nameFile)) as { customTitle?: string }).customTitle ?? ''
+    if (name) await update($, label, l => (l.name === name ? l : { ...l, name }))
+  } catch {
+    // no name file yet
+  }
+}
+
+// Where Claude and its helpers are this minute, straight from Claude Code (no model call).
+const AGENT_ON = new Set(['pending', 'running', 'waiting'])
+
+async function refreshLive($: EngineInterface): Promise<void> {
+  try {
+    const st = (await $.session.info()).state
+    const at = await now($)
+    const agents = (await $.agent.list())
+      .filter(a => AGENT_ON.has(a.status) && !a.parentId)
+      .map(a => ({
+        what: (a.description || a.name || a.type).slice(0, 60),
+        state: a.status,
+        mins: Math.max(0, Math.round((at - a.startTime) / 60000)),
+        doing: ((a.label || '').split('\n')[0] ?? '').trim().slice(0, 90),
+      }))
+    const state: Live['state'] = st?.status === 'busy' ? 'working' : st?.status === 'waiting' ? 'waiting' : 'idle'
+    await update($, live, (): Live => ({ state, waitingFor: st?.waitingFor ?? '', agents, at }))
+  } catch {
+    // keep the last reading
+  }
+}
+
+let reading = false
+
+// A click on ✦ opens the side panel, always (his call, 8 Dec 2026). Claude Code seats a panel a
+// mod opens by itself (a click on a drawing is not a press it counts as the person's) in a
+// window under 144 columns only once the person has opened that panel themselves, from a press,
+// and not closed it with Claude Code's own ✕ since. So the first time in a narrow window a one-row
+// band offers that press ("Open the side panel"); after it, every ✦ opens the panel at once, in
+// this chat and the next ones. A second ✦ closes it (as the mod, which keeps that). The panel
+// leaves the keyboard in the prompt.
+async function openPanel($: EngineInterface): Promise<void> {
+  const { shown, status } = await read($, panel)
+  const paneOpen = shown === 'pane' && (await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)
+  // Open and showing a read: a click closes it. Open on a failed read: a click reads again.
+  if (paneOpen && status !== 'failed') return closePanel($)
+  if (shown === 'ask') return closePanel($)
+  if (!paneOpen) {
+    const placed = await $.ui.open({ id: PANE, title: 'This chat' })
+    if (!placed.isPlaced) {
+      await $.ui.close({ id: PANE }).catch(() => undefined) // never later, by surprise
+      await update($, panel, (p): Panel => ({ ...p, shown: 'ask' }))
+      return
+    }
+    await update($, panel, (p): Panel => ({ ...p, shown: 'pane' }))
+  }
+  await readThisChat($)
+}
+
+// The band's button: a press, so Claude Code seats the panel at any width, and from then on a ✦.
+async function openAsked($: EngineInterface): Promise<void> {
+  const placed = await $.ui.open({ id: PANE, title: 'This chat' })
+  await update($, panel, (p): Panel => ({ ...p, shown: placed.isPlaced ? 'pane' : 'none' }))
+  if (placed.isPlaced) await readThisChat($)
+}
+
+async function readThisChat($: EngineInterface): Promise<void> {
+  await refreshLive($)
+  const turns = await $.session.turns()
+  const was = await read($, panel)
+  const fresh = was.status === 'ready' && was.turns === turns && (await now($)) - was.readAt < STALE_MS
+  if (reading || fresh) return
+  reading = true
+  try {
+    await update($, panel, (p): Panel => ({ ...p, status: 'reading' }))
+    const sid = await $.session.id()
+    const ctx = JSON.parse((await worker($, ['--context', sid])) || '{}') as Context
+    ctx.agents = (await read($, live)).agents.map(a => `${a.what}: ${a.state}, ${a.mins} min${a.doing ? `, ${a.doing}` : ''}`)
+    ctx.questions = own.map(o => o.question)
+    const empty = !ctx.first?.length && !ctx.recent?.length && !ctx.title
+    const got = empty ? null : await readChat($, ctx, ctx.taken ?? [])
+    if (!got) {
+      const why = empty ? 'Nothing to read yet: send this chat a message first.' : 'Sonnet did not answer. Click ✦ again to retry.'
+      await update($, panel, (p): Panel => ({ ...p, status: 'failed', why }))
+      return
+    }
+    const options = fits([got.name, ...got.others], [...(ctx.taken ?? []), ctx.name ?? ''])
+    const at = await now($)
+    await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options, turns, readAt: at }))
+  } catch (err) {
+    await update($, panel, (p): Panel => ({ ...p, status: 'failed', why: `Could not read this chat: ${String(err).slice(0, 120)}` }))
+  } finally {
+    reading = false
+  }
+}
+
+// A rename asked mid-reply waits for the reply to end (Claude Code's rule for a mod's command):
+// say so, rather than seem to do nothing. Then say what the chat really took.
+async function renameTo($: EngineInterface, name: string): Promise<void> {
+  const before = (await read($, label)).name
+  await closePanel($)
+  if (!(await idle($))) $.ui.toast(`Renaming to ${name} when Claude finishes this reply.`, { timeoutMs: 6000 })
+  await apply($, 'rename', name)
+  if ((await read($, label)).name !== name) {
+    $.ui.toast(`Claude Code kept the old name: another open chat may be called ${name}.`, { timeoutMs: 8000 })
+    return
+  }
+  await update($, panel, p => ({ ...p, options: [before, ...p.options.filter(o => o !== name)].filter(Boolean) }))
+  $.ui.toast(`Renamed to ${name}`, { timeoutMs: 4000 })
+}
+
+async function closePanel($: EngineInterface): Promise<void> {
+  const { shown } = await read($, panel)
+  await update($, panel, (p): Panel => ({ ...p, shown: 'none' }))
+  if (shown === 'pane') await $.ui.close({ id: PANE }).catch(() => undefined)
+}
+
+type Els = ReturnType<EngineInterface['ui']['resolve']>
+
+// The house look (ccd's /usage): sky = working, amber = waits on him, teal = done, violet =
+// something to press; the chat's own colour for its title. Section heads are solid bars across
+// the panel, like a GUI's section headers ("proper GUI inside TUI", his words, 8 Dec 2026).
+const SKY = '#38bdf8'
+const AMBER = '#fbbf24'
+const TEAL = '#2dd4bf'
+const VIOLET = '#a78bfa'
+const HEAD_BG = '#2b2e3f'
+const HEAD_FG = '#e2e8f0'
+// The panel's own even surface: Claude Code otherwise paints grey behind each run of text in a
+// side panel, which reads as patchy.
+const SURFACE = '#1f2029'
+
+function ago(ms: number): string {
+  const m = Math.round(ms / 60000)
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
+}
+
+// The side panel: the chat's name, then the sections he chose, in his order (by default what he
+// asked for, what is being built, where it stands with Claude and each helper live, what waits on
+// him, what is next, names to rename it to), then sections of his own.
+function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, columns: number) {
+  const { Box, Text, Button } = els
+  const chat = CHAT_COLOURS.includes(l.colour) ? `${l.colour}_FOR_SUBAGENTS_ONLY` : 'claude'
+  const reading = p.status === 'reading' || (p.status === 'empty' && !p.asked)
+  const w = Math.max(16, columns - 4)
+  const bar = (t: string, amber = false) => (
+    <Text bold backgroundColor={amber ? AMBER : HEAD_BG} color={amber ? '#111111' : HEAD_FG}>
+      {` ${t}`.padEnd(w).slice(0, w)}
+    </Text>
+  )
+  const block = (key: string, title: string, children: RenderChildren, amber = false) => (
+    <Box key={key} flexDirection="column" marginTop={1}>
+      {bar(title, amber)}
+      <Box flexDirection="column" paddingLeft={1}>
+        {children}
+      </Box>
+    </Box>
+  )
+  const quiet = (t: string) => <Text dimColor>{t}</Text>
+
+  const claudeRow =
+    now.state === 'working' ? (
+      <Text color={SKY}>◐ Claude is working</Text>
+    ) : now.state === 'waiting' ? (
+      <Text>
+        <Text color={AMBER}>● Claude is waiting on you</Text>
+        {now.waitingFor ? <Text dimColor>{` · ${now.waitingFor}`}</Text> : null}
+      </Text>
+    ) : (
+      <Text color={TEAL}>✓ Claude is done · your turn</Text>
+    )
+
+  const one = (s: Section): RenderChildren => {
+    if (s === 'asked') return p.asked ? block(s, 'Asked', <Text>{p.asked}</Text>) : null
+    if (s === 'building') return p.building ? block(s, 'Building', <Text>{p.building}</Text>) : null
+    if (s === 'now')
+      return block(
+        s,
+        'Now',
+        <Box flexDirection="column">
+          {claudeRow}
+          {now.agents.map((a, i) => (
+            <Text key={`agent${i}`} wrap="truncate-end">
+              <Text color={SKY}>◐ </Text>
+              {a.what}
+              <Text dimColor>{` · ${a.mins}m${a.doing ? ` · ${a.doing}` : ''}`}</Text>
+            </Text>
+          ))}
+          {p.where ? <Text>{p.where}</Text> : null}
+        </Box>,
+      )
+    if (s === 'on_you')
+      return block(
+        s,
+        'On you',
+        p.onYou.length
+          ? p.onYou.map((t, i) => (
+              <Text key={`you${i}`}>
+                <Text color={AMBER}>→ </Text>
+                {t}
+              </Text>
+            ))
+          : quiet('Nothing right now.'),
+        p.onYou.length > 0,
+      )
+    if (s === 'next')
+      return block(
+        s,
+        'Next',
+        p.left.length
+          ? p.left.map((t, i) => (
+              <Text key={`next${i}`}>
+                <Text dimColor>○ </Text>
+                {t}
+              </Text>
+            ))
+          : quiet('Nothing left.'),
+      )
+    if (s === 'rename') {
+      if (!p.options.length) return null
+      return block(
+        s,
+        'Rename to',
+        p.options.slice(0, 3).map((o, i) => (
+          <Button key={`opt${i}`} plain label={o} onPress={() => renameTo($, o)}>
+            <Text color={VIOLET}>› </Text>
+            {o}
+          </Button>
+        )),
+      )
+    }
+    return null
+  }
+  const mine = own.map((o, i) =>
+    block(`own${i}`, o.title, p.extra[i] ? <Text>{p.extra[i]}</Text> : quiet('No answer yet.')),
+  )
+
+  return (
+    <Box flexDirection="column" paddingX={2} paddingY={1} backgroundColor={SURFACE} flexGrow={1}>
+      <Box flexDirection="row" justifyContent="space-between" gap={2}>
+        <Text bold color={chat} wrap="truncate-end">{`● ${l.name || 'No name yet'}`}</Text>
+        {quiet(reading ? 'reading…' : p.readAt ? ago(now.at - p.readAt) : '')}
+      </Box>
+      {reading ? (
+        <Box marginTop={1}>
+          <Text color={SKY}>◐ Sonnet is reading this chat…</Text>
+        </Box>
+      ) : p.status === 'failed' ? (
+        <Box marginTop={1}>{quiet(p.why)}</Box>
+      ) : (
+        [...sections.map(one), ...mine]
+      )}
+      <Box marginTop={1}>{quiet('Click a name to rename · ✦ closes')}</Box>
+    </Box>
+  )
+}
+
+// The one-time row above the prompt in a narrow window: the press Claude Code needs to seat the
+// side panel there, and after which every ✦ opens it straight away.
+function askRow(els: Els, $: EngineInterface, l: Label) {
+  const { Box, Text, Button } = els
+  const chat = CHAT_COLOURS.includes(l.colour) ? `${l.colour}_FOR_SUBAGENTS_ONLY` : 'claude'
+  return (
+    <Box flexDirection="row" gap={2} paddingX={1}>
+      <Text color={chat}>✦</Text>
+      <Button key="side" variant="primary" label="Open the side panel" onPress={() => openAsked($)} />
+      <Text dimColor>once: after this, ✦ opens it straight away</Text>
+      <Button key="later" plain label="✕" onPress={() => closePanel($)} />
+    </Box>
+  )
+}
+
+// ---------- hooks ----------
+
+export const register: Register = (on, options) => {
+  sections = panelSections(options?.panel_sections)
+  own = ownSections(options?.own_sections)
+
+  on('turn.start', async ($, e, next) => {
+    if (!e.agentId) inTurn = true
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (!e.agentId) inTurn = false
+    const done = await next(e)
+    if (!e.agentId && !settled) $.clock.after(1000, () => void tidySelf($))
+    return done
+  })
+
+  on('session.start', async ($, e, next) => {
+    // A name Claude Code refuses (one of its own) must not take the rest of session.start down.
+    await $.command
+      .register({
+        name: 'tidy',
+        description: 'Name and colour your open chats in the background (keeps names and colours already set)',
+        immediate: true,
+        isTerminalOnly: true,
+      })
+      .catch(() => undefined)
+    if (e.isInteractive) {
+      $.clock.after(1000, () => void watchMail($)) // not in -p or SDK runs
+      $.clock.after(500, () => void loadLabel($))
+      $.clock.every(LABEL_EVERY_MS, () => void watchName($))
+      $.clock.every(LIVE_EVERY_MS, () => {
+        void read($, panel).then(p => (p.shown !== 'none' ? refreshLive($) : undefined)).catch(() => undefined)
+      })
+    }
+    return next(e)
+  })
+
+  // /clear, /resume, /branch or /rewind swap the conversation under the same process, and
+  // session.start does not run again: start this chat's name, panel and self-naming afresh.
+  on('session.load', async ($, e, next) => {
+    const done = await next(e)
+    try {
+      const { shown } = await read($, panel)
+      if (shown === 'pane') await $.ui.close({ id: PANE }).catch(() => undefined)
+      await update($, panel, (): Panel => EMPTY_PANEL)
+      settled = false
+      pendingSelf = null
+      nameFile = ''
+      nameSeen = -1
+      await loadLabel($)
+    } catch {
+      // the next session.start or rename sets it right
+    }
+    return done
+  })
+
+  // Hear this chat's own /rename and /color, typed or run, so the clickable name keeps up.
+  on('command.run', { command: 'rename' }, async ($, e, next) => {
+    const done = await next(e)
+    const name = cleanName(e.args)
+    if (name) await update($, label, l => ({ ...l, name })).catch(() => undefined)
+    return done
+  })
+  on('command.run', { command: 'color' }, async ($, e, next) => {
+    const done = await next(e)
+    const colour = String(e.args ?? '').trim().toLowerCase()
+    if (colour) await update($, label, l => ({ ...l, colour })).catch(() => undefined)
+    return done
+  })
+
+  on('ui.message', async ($, e, next) => {
+    const data = e.data as { open?: boolean } | null
+    if (e.module.endsWith('chip.tsx') && data?.open) void openPanel($).catch(() => undefined)
+    return next(e)
+  })
+
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    // The terminal alone: its prompt's top rule is where the name is drawn.
+    if (e.surface !== 'terminal') return next(e)
+    const l = await read($, label)
+    if (!l.name || !CHAT_COLOURS.includes(l.colour)) return next(e)
+    // The one-time row above the prompt carries its own ✦, and would push this one off the line.
+    if ((await read($, panel)).shown === 'ask') return next(e)
+    const { text, right } = chipPlace(l.name, e.props.floatColumns)
+    const { Box, Client } = $.ui.resolve(e)
+    return (
+      <Box width={0}>
+        <Box position="absolute" anchor="above" bottom={-2} right={right}>
+          <Client key="chip" module="./chip.tsx" props={{ text, bg: `${l.colour}_FOR_SUBAGENTS_ONLY` }} />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) =>
+    body($.ui.resolve(e), $, await read($, label), await read($, panel), await read($, live), e.props.bodyColumns),
+  )
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const p = await read($, panel)
+    if (p.shown !== 'ask' || e.props.hasSurvey) return next(e)
+    return askRow($.ui.resolve(e), $, await read($, label))
+  })
+
+  on('command.run', { command: 'tidy' }, async $ => {
+    const python = await findPython($)
+    if (!python) {
+      $.ui.toast('Tidy needs python3 (Homebrew or the Xcode command line tools).', { timeoutMs: 8000 })
+      return {}
+    }
+
+    // Name the chats that have none with Sonnet first; the worker falls back to Claude's title.
+    const args = ['--detach']
+    try {
+      const unnamed = JSON.parse((await worker($, ['--unnamed'], 20000)) || '{}') as {
+        taken?: string[]
+        chats?: Context[]
+      }
+      const chats = unnamed.chats ?? []
+      if (chats.length) {
+        $.ui.toast(`Tidy: Sonnet is reading ${chats.length} chat${chats.length === 1 ? '' : 's'} to name them…`, {
+          timeoutMs: 6000,
+        })
+        const names: Record<string, string> = {}
+        await Promise.all(
+          chats.map(async c => {
+            const got = await readChat($, c, unnamed.taken ?? []).catch(() => null)
+            if (got && c.sid) names[c.sid] = got.name
+          }),
+        )
+        const where = await worker($, ['--where'])
+        if (where && Object.keys(names).length) {
+          const file = where.replace(/[^/]+$/, 'names.json')
+          await $.fs.write(file, JSON.stringify(names))
+          args.push('--names', file)
+        }
+      }
+    } catch {
+      // the worker names them from Claude's titles
+    }
+
+    let first = ''
+    let statusPath = ''
+    try {
+      const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, ...args], {
+        timeoutMs: 20000,
+      })
+      const lines = r.stdout.trim().split('\n')
+      first = (lines[0] ?? '').trim()
+      statusPath = (lines.find(l => l.startsWith('status=')) ?? '').slice('status='.length)
+      if (!first) first = `Tidy could not start (exit ${r.exitCode}). ${r.stderr.trim().split('\n').pop() ?? ''}`
+    } catch (err) {
+      first = `Tidy could not start: ${String(err).slice(0, 200)}`
+    }
+    $.ui.toast(first, { timeoutMs: 8000 })
+
+    // Watch for the background run's last line and show it once.
+    if (statusPath && first.includes('in the background')) {
+      const until = Date.now() + WATCH_MS
+      let startedAt = 0
+      const look = (): void => {
+        $.clock.after(EVERY_MS, () => {
+          void (async () => {
+            let s: Status = {}
+            try {
+              s = JSON.parse(await $.fs.read(statusPath)) as Status
+            } catch {
+              s = {}
+            }
+            if (!startedAt && s.started) startedAt = s.started
+            if (s.finished && s.started === startedAt) {
+              if (s.line) $.ui.toast(s.line, { timeoutMs: 12000 })
+              return
+            }
+            if (Date.now() < until) look()
+          })()
+        })
+      }
+      look()
+    }
+
+    return {}
+  })
+}

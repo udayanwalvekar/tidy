@@ -17,15 +17,20 @@ A chat outside Terminal (Ghostty, iTerm, tmux, an editor) is never typed into: i
 share goes in a mailbox file for the run, and the tidy plugin in that chat sets it
 with the same /rename and /color once the chat is idle.
 
-Names: a short form (18 characters or so) of Claude's own title for the chat, made
-unique among the open chats. Colours: the least-used of the eight among the open
-chats, picked at random between equals.
+Names: Sonnet reads the chat (its first messages, the latest ones) and names what is
+being made or done, 1 to 7 words; the plugin makes that call and hands the names in
+(--names). Without one, a short form of Claude's own title. Unique among the open chats.
+Colours: the least-used of the eight among the open chats, random between equals.
 
   tidy.py --detach      plan, print one line, do the typing in the background
   tidy.py --dry-run     print the plan only, type nothing
   tidy.py --self <id>   what that one chat lacks, as JSON (the chat then sets it itself)
   tidy.py --mail <id>   that chat's share of the running /tidy, as JSON (it sets it itself)
   tidy.py --where       the mailbox file's path
+  tidy.py --context <id>  what that chat is about, for the namer, as JSON
+  tidy.py --label <id>  that chat's name and colour, as JSON
+  tidy.py --unnamed     every open chat with no name, each with its context, as JSON
+  tidy.py --detach --names <file>   as --detach, with the names in that file ({id: name})
 
 A chat with the mailbox watcher leaves an empty file named after itself in seen/ (next
 to the mailbox) as soon as it sees a run's mailbox, busy or not. A chat that leaves none
@@ -126,6 +131,20 @@ def unique_name(title, taken):
     return ""
 
 
+def given_name(name, taken):
+    """The namer's name, cleaned, made unique among `taken`; "" if there is none."""
+    name = clean_name(name or "")[:80].strip()
+    if not name:
+        return ""
+    low = {t.lower() for t in taken}
+    if name.lower() not in low:
+        return name
+    for n in range(2, 10):
+        if f"{name} {n}".lower() not in low:
+            return f"{name} {n}"
+    return ""
+
+
 # ---------- reading ----------
 
 def run(argv, timeout=15):
@@ -198,6 +217,109 @@ def chat_state(sid):
         except (OSError, ValueError):
             pass
     return custom, title, colour
+
+
+HEAD = 8 * 1024 * 1024  # how far into a chat to look for its first messages
+NOISE = ("<command-", "<local-command", "<task-notification", "<system-reminder", "Caveat:",
+         "[Request interrupted", "<bash-", "<user-memory-input")
+REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+
+
+def said(e):
+    """What the person typed in a transcript row, or None for anything else (tools, notices, commands).
+
+    A message he sends while Claude is mid-reply is kept as a queued-command attachment."""
+    a = e.get("attachment") if e.get("type") == "attachment" else None
+    if isinstance(a, dict):
+        if a.get("type") != "queued_command" or (a.get("origin") or {}).get("kind") != "human":
+            return None
+        text = a.get("prompt")
+        text = REMINDER.sub("", text).strip() if isinstance(text, str) else ""
+        return text if text and not text.startswith(NOISE) else None
+    if e.get("type") != "user" or e.get("isMeta") or e.get("isCompactSummary") or e.get("toolUseResult"):
+        return None
+    c = (e.get("message") or {}).get("content")
+    if isinstance(c, list):
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+            return None
+        c = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+    if not isinstance(c, str):
+        return None
+    c = REMINDER.sub("", c).strip()
+    if not c or c.startswith(NOISE):
+        return None
+    return c
+
+
+def wrote(e):
+    """Claude's own words in a transcript row (no tool calls), or None."""
+    if e.get("type") != "assistant":
+        return None
+    c = (e.get("message") or {}).get("content")
+    if not isinstance(c, list):
+        return None
+    text = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text").strip()
+    return text or None
+
+
+def cut(text, n):
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def chat_context(sid, first_n=3, recent_n=6, claude_n=3):
+    """What the namer reads: his first messages and Claude's first replies, his latest messages and
+    Claude's latest replies, and Claude's own title for the chat."""
+    path = transcript(sid)
+    custom, title, colour = chat_state(sid)
+    out = {"first": [], "replies": [], "recent": [], "claude": [], "title": title, "name": custom, "colour": colour}
+    if not path:
+        return out
+    try:
+        with open(path, "rb") as f:
+            for raw in f:
+                if f.tell() > HEAD or (len(out["first"]) >= first_n and len(out["replies"]) >= 2):
+                    break
+                if b'"type":"user"' not in raw and b'"type":"assistant"' not in raw and b'"queued_command"' not in raw:
+                    continue
+                try:
+                    e = json.loads(raw)
+                except ValueError:
+                    continue
+                text = said(e)
+                if text and len(out["first"]) < first_n:
+                    out["first"].append(cut(text, 2500))
+                    continue
+                text = wrote(e)
+                if text and len(out["replies"]) < 2:
+                    out["replies"].append(cut(text, 500))  # Claude's first words: often the right spelling
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - TAIL))
+            chunk = f.read().decode("utf-8", "replace")
+    except OSError:
+        return out
+    mine, theirs = [], []
+    for line in chunk.splitlines():
+        if '"type":"user"' not in line and '"type":"assistant"' not in line and '"queued_command"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        t = said(e)
+        if t:
+            mine.append(cut(t, 600))
+            continue
+        t = wrote(e)
+        if t:
+            theirs.append(t)
+    seen = set(out["first"])
+    out["recent"] = [t for t in mine[-recent_n:] if t not in seen]
+    # Claude's last reply says where things stand and what it asked him: keep more of it.
+    last = theirs[-claude_n:]
+    out["claude"] = [cut(t, 500) for t in last[:-1]] + [cut(t, 1500) for t in last[-1:]]
+    return out
 
 
 # One script for both jobs, the tab looked up by its tty each time (tabs move and close).
@@ -338,11 +460,14 @@ def self_plan(sid, rng=random):
     return out
 
 
-def make_plan(rng=random):
+def make_plan(rng=random, names=None):
     """What to set where. Returns (actions, notes, open chats).
 
     A chat in a Terminal tab is typed into ("tab"); any other gets its share by mailbox.
+    `names` ({id: name}) are the namer's; a chat it has none for gets the short form of
+    Claude's own title.
     """
+    names = names or {}
     ttys = terminal_ttys()
     actions, notes = [], []
     chats = open_chats()
@@ -358,7 +483,7 @@ def make_plan(rng=random):
     for c in chats:
         if c["custom"]:
             continue
-        name = unique_name(c["title"], taken) if c["title"] else ""
+        name = given_name(names.get(c["sid"]), taken) or (unique_name(c["title"], taken) if c["title"] else "")
         if not name:
             notes.append(f"{c['label']}: no usable title from Claude yet, not renamed")
             continue
@@ -603,8 +728,39 @@ def main():
     if "--where" in args:
         print(MAILBOX)
         return 0
+    if "--context" in args:
+        i = args.index("--context")
+        sid = args[i + 1] if i + 1 < len(args) else ""
+        if not re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid):
+            print("{}")
+            return 0
+        ctx = chat_context(sid)
+        ctx["taken"] = [c["custom"] for c in open_chats() if c["custom"] and c["sid"] != sid]
+        print(json.dumps(ctx))
+        return 0
+    if "--label" in args:
+        i = args.index("--label")
+        sid = args[i + 1] if i + 1 < len(args) else ""
+        custom, _, colour = chat_state(sid) if re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid) else (None, None, None)
+        print(json.dumps({"name": custom or "", "colour": colour or ""}))
+        return 0
+    if "--unnamed" in args:
+        chats = open_chats()
+        taken = [c["custom"] for c in chats if c["custom"]]
+        print(json.dumps({"taken": taken, "chats": [dict(chat_context(c["sid"]), sid=c["sid"])
+                                                    for c in chats if not c["custom"] and c["tty"]]}))
+        return 0
+    names = {}
+    if "--names" in args:
+        i = args.index("--names")
+        try:
+            with open(args[i + 1]) as f:
+                got = json.load(f)
+            names = {k: v for k, v in got.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(got, dict) else {}
+        except (IndexError, OSError, ValueError):
+            names = {}
     if "--dry-run" in args:
-        actions, notes, total = make_plan()
+        actions, notes, total = make_plan(names=names)
         print(summary_line(actions, total))
         for a in actions:
             print(f"  {a['label']} ({a['tty'] if a['via'] == 'tab' else 'by mailbox'}): /{a['cmd']} {a['value']}")
@@ -616,7 +772,7 @@ def main():
         print(f"status={STATUS}")
         return 0
     try:
-        actions, notes, total = make_plan()
+        actions, notes, total = make_plan(names=names)
         started = time.time()
         line = summary_line(actions, total)
         write_status(started=started, finished=None if actions else started, line=None)

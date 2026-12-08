@@ -1,0 +1,23 @@
+import type { ClientModule } from 'claude-code'
+
+// The click target joined to the chat's name pill on the prompt's top rule: a ✦ in the pill's
+// own colours (black on the chat's colour). A left click that comes up on it tells the hooks
+// module, which opens the panel.
+type Props = { text: string; bg: string }
+
+const Chip: ClientModule<Props> = (props, surface) => {
+  const { Text } = surface.elements
+  surface.onPointer(e => {
+    // A press that comes up off the mark (dragged away) opens nothing.
+    const off = e.y !== 0 || e.x < 0 || (surface.columns > 0 && e.x >= surface.columns)
+    if (e.type === 'up' && e.button === 'left' && !off)
+      surface.post({ open: true })
+  })
+  return (
+    <Text color="inverseText" backgroundColor={props.bg}>
+      {props.text}
+    </Text>
+  )
+}
+
+export default Chip

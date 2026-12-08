@@ -1,9 +1,24 @@
 {
   "name": "tidy",
-  "version": "0.5.1",
-  "description": "/tidy: names and colours your open Claude Code chats in the background, leaving the ones that already have them",
+  "version": "0.6.0",
+  "description": "/tidy names and colours your open Claude Code chats (names by Sonnet); click a chat's name for what it is building and names that fit",
   "author": {
     "name": "Udayan Walvekar"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "panel_sections": {
+      "type": "string",
+      "title": "Panel sections",
+      "description": "What the \u2726 panel shows, in this order. Any of: asked, building, now, on_you, next, rename. Leave one out to hide it.",
+      "default": "asked, building, now, on_you, next, rename"
+    },
+    "own_sections": {
+      "type": "string",
+      "title": "Your own panel sections",
+      "description": "Questions Sonnet answers in the panel, as 'Title: question', several split by |. Example: Risks: what could go wrong? | Cost: what has this cost so far?",
+      "default": ""
+    }
+  }
 }
