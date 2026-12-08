@@ -27,6 +27,7 @@ Colours: the least-used of the eight among the open chats, random between equals
   tidy.py --self <id>   what that one chat lacks, as JSON (the chat then sets it itself)
   tidy.py --mail <id>   that chat's share of the running /tidy, as JSON (it sets it itself)
   tidy.py --where       the mailbox file's path
+  tidy.py --busy        "busy" while a /tidy run is going, else "free"
   tidy.py --context <id>  what that chat is about, for the namer, as JSON
   tidy.py --label <id>  that chat's name and colour, as JSON
   tidy.py --unnamed     every open chat with no name, each with its context, as JSON
@@ -78,7 +79,7 @@ class _Rule:
 
     @staticmethod
     def match(line):
-        return bool(RULE_EDGE.match(line)) and sum(ch in "─━" for ch in line) >= 20
+        return bool(RULE_EDGE.match(line)) and sum(ch in "─━" for ch in line) >= 8  # a long name leaves few
 
 
 RULE = _Rule()
@@ -314,7 +315,8 @@ def chat_context(sid, first_n=3, recent_n=6, claude_n=3):
         t = wrote(e)
         if t:
             theirs.append(t)
-    seen = set(out["first"])
+    seen = {cut(t, 600) for t in out["first"]}
+    mine = [t for i, t in enumerate(mine) if i == 0 or t != mine[i - 1]]  # a message stored twice
     out["recent"] = [t for t in mine[-recent_n:] if t not in seen]
     # Claude's last reply says where things stand and what it asked him: keep more of it.
     last = theirs[-claude_n:]
@@ -492,7 +494,7 @@ def make_plan(rng=random, names=None):
                         "value": name, "label": c["label"], "via": c["via"]})
     need = [c for c in chats if not c["colour"]]
     for c, colour in zip(need, pick_colours(used, len(need), rng)):
-        actions.append({"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "color",
+        actions.insert(len([a for a in actions if a["cmd"] == "color"]), {"sid": c["sid"], "pid": c["pid"], "tty": c["tty"], "cmd": "color",
                         "value": colour, "label": c["label"], "via": c["via"]})
     return actions, notes, len(chats)
 
@@ -719,7 +721,12 @@ def main():
     if "--self" in args:
         i = args.index("--self")
         sid = args[i + 1] if i + 1 < len(args) else ""
-        print(json.dumps(self_plan(sid) if re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid) else {}))
+        if not re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid):
+            print("{}")
+            return 0
+        if not agents():
+            return 3  # Claude Code's list of chats did not load: try again later, decide nothing
+        print(json.dumps(self_plan(sid)))
         return 0
     if "--mail" in args:
         i = args.index("--mail")
@@ -727,6 +734,9 @@ def main():
         return 0
     if "--where" in args:
         print(MAILBOX)
+        return 0
+    if "--busy" in args:
+        print("busy" if lock_is_live() else "free")
         return 0
     if "--context" in args:
         i = args.index("--context")
@@ -756,6 +766,7 @@ def main():
         try:
             with open(args[i + 1]) as f:
                 got = json.load(f)
+            os.remove(args[i + 1])  # this run's own file, read once
             names = {k: v for k, v in got.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(got, dict) else {}
         except (IndexError, OSError, ValueError):
             names = {}

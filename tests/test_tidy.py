@@ -241,6 +241,28 @@ check("no given name", tidy.given_name("", []), "")
 actions, notes, total = tidy.make_plan(random.Random(2), names={"s-bare": "Checkout retry bug fix"})
 check("plan uses the namer's name", [a["value"] for a in actions if a["sid"] == "s-bare" and a["cmd"] == "rename"], ["Checkout retry bug fix"])
 
+# A long name on the box's top line leaves few dashes: the box is still found.
+long_rule = "─" * 9 + " A seven word name that is quite long here ─"
+check("box under a long name", tidy.box_is_empty(f"x\n{long_rule}\n❯ \n{R}\n"), True)
+
+# Colours go before names, so a new long name never hides the box from the next typing.
+acts, _, _ = tidy.make_plan(random.Random(2), names={})
+cmds = [a["cmd"] for a in acts]
+check("colours before names", cmds == sorted(cmds, key=lambda c: c != "color"), True)
+
+# A long first message is not sent again as a latest one; a message stored twice counts once.
+big = "x" * 900
+rows2 = [{"type": "user", "message": {"content": big}}, {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+         {"type": "user", "message": {"content": "again"}}, {"type": "user", "message": {"content": "again"}}]
+with _tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f2:
+    f2.write("\n".join(_json.dumps(r, separators=(",", ":")) for r in rows2) + "\n")
+real_transcript, tidy.transcript = tidy.transcript, lambda sid: f2.name
+real_state3, tidy.chat_state = tidy.chat_state, lambda sid: (None, None, None)
+ctx2 = tidy.chat_context("s-ctx2", first_n=1)
+tidy.transcript, tidy.chat_state = real_transcript, real_state3
+os.remove(f2.name)
+check("long first message not repeated as latest", ctx2["recent"], ["again"])
+
 if FAILS:
     print("\n".join(FAILS))
     sys.exit(1)

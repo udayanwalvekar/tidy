@@ -29,6 +29,7 @@ type World = {
   busy?: boolean
   failModel?: boolean
   paneUp?: boolean
+  labelFails?: boolean
 }
 
 function world(on: On, w: World) {
@@ -47,7 +48,8 @@ function world(on: On, w: World) {
       : argv.includes('--context')
         ? { first: ['Write a launch email for the team pricing page'], title: 'Team pricing launch email draft', name: w.name ?? null, taken: ['billing'] }
         : { name: w.name ?? '', colour: w.colour ?? '' }
-    return { value: { stdout: JSON.stringify(out), stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
+    const failed = w.labelFails && argv.includes('--label')
+    return { value: { stdout: failed ? '' : JSON.stringify(out), stderr: failed ? 'boom' : '', exitCode: failed ? 1 : 0, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('model.complete', () => {
     w.models++
@@ -263,4 +265,19 @@ test('a failed read: Retry reads again, and ✦ still closes the panel', async (
   expect(w.paneUp).toBe(false)
   await click() // and opens it again
   expect(w.opened).toBe(opened + 1)
+})
+
+test('a failed last look at the chat never reads as "no name yet": nothing is renamed', async ($, on) => {
+  const w: World = { turns: 2, placed: true, commands: [], opened: 0, models: 0, labelFails: true }
+  const clock = world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await $.turn.complete({ turnId: 't2', reason: 'end_turn', text: 'ok', answer: 'ok', durationMs: 1, isAborted: false, category: null, explanation: null } as never)
+  await clock.advance(2000)
+  expect(w.commands).toEqual([])
+  w.labelFails = false
+  w.turns = 3
+  await $.turn.complete({ turnId: 't3', reason: 'end_turn', text: 'ok', answer: 'ok', durationMs: 1, isAborted: false, category: null, explanation: null } as never)
+  await clock.advance(2000)
+  expect(w.commands).toEqual(['/rename Team pricing launch email', '/color green'])
+  expect(w.models).toBe(1) // Sonnet's read was kept for the retry, not paid for twice
 })

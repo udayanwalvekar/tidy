@@ -40,7 +40,7 @@ type Status = { started?: number; finished?: number | null; line?: string | null
 type SelfPlan = { rename?: string; color?: string }
 const EMPTY_PANEL: Panel = {
   status: 'empty', asked: '', building: '', where: '', onYou: [], left: [], extra: [], options: [],
-  turns: -1, readAt: 0, why: '', shown: 'none',
+  turns: -1, readAt: 0, why: '', shown: 'none', ownKey: '',
 }
 // A read older than this is read again on open, even with no new reply: helpers move on mid-reply.
 const STALE_MS = 3 * 60 * 1000
@@ -54,6 +54,8 @@ function readOf(got: Reading): Pick<Panel, 'status' | 'asked' | 'building' | 'wh
 // questions of his own. Set when the module loads; a change there reloads it.
 let sections: Section[] = panelSections('')
 let own: { title: string; question: string }[] = []
+// Which questions a read answered: answers show only under the questions they were asked for.
+const ownKey = (): string => own.map(o => o.question).join('\u0000')
 
 async function now($: EngineInterface): Promise<number> {
   return Number(await $.clock.now())
@@ -66,7 +68,7 @@ const label = atom({ plugin: 'tidy', key: 'label' } as const, { name: '', colour
 const panel = atom(
   { plugin: 'tidy', key: 'panel' } as const,
   EMPTY_PANEL,
-  { shape: 'panel-4' },
+  { shape: 'panel-5' },
 )
 const live = atom(
   { plugin: 'tidy', key: 'live' } as const,
@@ -90,8 +92,12 @@ async function worker($: EngineInterface, args: string[], timeoutMs = 15000): Pr
   const python = await findPython($)
   if (!python) return ''
   const r = await $.process.run([python, '-I', `${$.plugin.root}/worker/tidy.py`, ...args], { timeoutMs })
-  return r.stdout.trim()
+  return r.exitCode === 0 ? r.stdout.trim() : '' // a failed run must never read as "no name yet"
 }
+
+// Bumped when /clear, /resume or /branch swaps the conversation: work started for the old one
+// (a Sonnet read, a rename) checks it before landing, and is dropped if it moved.
+let gen = 0
 
 // ---------- the namer ----------
 
@@ -123,55 +129,73 @@ async function apply($: EngineInterface, command: 'rename' | 'color', args: stri
 let settled = false
 let checking = false
 // Sonnet's read of this chat, kept for a retry when the chat got busy before it could be used.
-let pendingSelf: { sid: string; got: Reading | null; fallback: string } | null = null
+let pendingSelf: { sid: string; got: Reading | null; fallback: string; turns: number } | null = null
 
 async function tidySelf($: EngineInterface): Promise<void> {
   if (settled || checking || mailBusy) return
   checking = true
+  const g = gen
   try {
     const turns = await $.session.turns()
     if (turns < AFTER_REPLIES) return
     const sid = await $.session.id()
     const out = await worker($, ['--self', sid])
-    if (!out && !(await findPython($))) {
-      settled = true
+    if (!out) {
+      if (!(await findPython($))) settled = true
       return
     }
-    const plan = JSON.parse(out || '{}') as SelfPlan
-    if ('rename' in plan) {
-      // Sonnet's name if it answers, else the short form of Claude's title the worker gave
-      // (empty while Claude has not titled the chat yet: then try again after the next reply).
+    const plan = JSON.parse(out) as SelfPlan
+    // Still this conversation, between replies, and what the chat has now, read from disk last
+    // with nothing slow after it. A failed read gives up for now (try after the next reply).
+    const still = async (): Promise<{ name: string; colour: string } | null> => {
+      const disk = JSON.parse((await worker($, ['--label', sid])) || 'null') as { name?: unknown; colour?: unknown } | null
+      if (!disk || typeof disk.name !== 'string' || typeof disk.colour !== 'string') return null
+      if (g !== gen || (await $.session.id()) !== sid || !(await idle($))) return null
+      return { name: disk.name, colour: disk.colour }
+    }
+    let named = !('rename' in plan)
+    if (!named) {
+      // Sonnet's name if it answers (kept for a retry), else the short form of Claude's title
+      // the worker gave now; neither yet (no title, no answer): try again after the next reply.
       if (pendingSelf?.sid !== sid) {
         const ctx = JSON.parse((await worker($, ['--context', sid])) || '{}') as Context
         ctx.questions = own.map(o => o.question)
         const got = await readChat($, ctx, ctx.taken ?? []).catch(() => null)
-        pendingSelf = { sid, got: got && { ...got, others: fits(got.others, ctx.taken ?? []) }, fallback: plan.rename ?? '' }
+        if (got) pendingSelf = { sid, got: { ...got, others: fits(got.others, ctx.taken ?? []) }, fallback: '', turns }
       }
-      // The read took seconds. The slow look at the other chats' names comes first; then, with
-      // nothing slow in between: only the chat it was read for, only if it is still unnamed on
-      // disk, only between replies (a rename asked mid-reply lands after it, over his own).
+      const got = pendingSelf?.sid === sid ? pendingSelf.got : null
+      // The slow look at the other chats' names comes first, then the last check, then the rename.
       const taken = (JSON.parse((await worker($, ['--context', sid])) || '{}') as Context).taken ?? []
-      const { got, fallback } = pendingSelf
-      const name = (got && uniqueName(got.name, taken)) || fallback
-      if (!name) return
-      const disk = JSON.parse((await worker($, ['--label', sid])) || '{}') as { name?: string; colour?: string }
-      if ((await $.session.id()) !== sid || !(await idle($))) return
-      if (!disk.name) {
+      const name = (got && uniqueName(got.name, taken)) || plan.rename || ''
+      const now0 = await still()
+      if (!now0) return
+      if (now0.name) named = true // he (or something else) named it meanwhile: his stands
+      else if (name) {
         await apply($, 'rename', name)
-        if (got) {
+        named = (await read($, label)).name === name // Claude Code refuses a name another chat took
+        // Its read fills the panel only if it is of this reply; an older one is read afresh on open.
+        if (named && got && pendingSelf?.turns === turns) {
           const at = await now($)
-          await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options: got.others, turns, readAt: at }))
+          const options = fits(got.others, [...taken, name])
+          await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options, turns, readAt: at, ownKey: ownKey() }))
         }
       }
-      if (disk.colour) plan.color = undefined
     }
-    // A colour only between replies too; busy now: try again after the next reply, never skip it.
-    if (plan.color) {
-      if (!(await idle($))) return
-      await apply($, 'color', plan.color)
+    // The colour on its own: never held back by the name, never skipped because Claude was busy.
+    let coloured = !plan.color
+    if (!coloured) {
+      const now1 = await still()
+      if (!now1) return
+      if (now1.colour) coloured = true
+      else {
+        await apply($, 'color', plan.color as string)
+        coloured = !!(await read($, label)).colour
+      }
     }
-    settled = true
-    pendingSelf = null
+    if (named && coloured && g === gen) {
+      settled = true
+      pendingSelf = null
+    }
   } catch {
     // try again after the next reply
   } finally {
@@ -289,7 +313,9 @@ let nameSeen = -1
 async function loadLabel($: EngineInterface): Promise<void> {
   try {
     const sid = await $.session.id()
-    const got = JSON.parse((await worker($, ['--label', sid])) || '{}') as { name?: string; colour?: string }
+    const out = await worker($, ['--label', sid])
+    if (!out || (await $.session.id()) !== sid) return // a failed look keeps what it had
+    const got = JSON.parse(out) as { name?: string; colour?: string }
     await update($, label, () => ({ name: got.name ?? '', colour: got.colour ?? '' }))
     const { transcriptPath } = await $.session.info()
     if (transcriptPath) nameFile = transcriptPath.replace(/\.jsonl$/, '/custom-title.json')
@@ -303,8 +329,8 @@ async function watchName($: EngineInterface): Promise<void> {
   try {
     const { mtimeMs } = await $.fs.stat(nameFile)
     if (mtimeMs === nameSeen) return
-    nameSeen = mtimeMs
     const name = (JSON.parse(await $.fs.read(nameFile)) as { customTitle?: string }).customTitle ?? ''
+    nameSeen = mtimeMs // only after a good read: a half-written file is read again next time
     if (name) await update($, label, l => (l.name === name ? l : { ...l, name }))
   } catch {
     // no name file yet
@@ -361,15 +387,17 @@ async function openPanel($: EngineInterface): Promise<void> {
 // The band's button: a press, so Claude Code seats the panel at any width, and from then on a ✦.
 async function openAsked($: EngineInterface): Promise<void> {
   const placed = await $.ui.open({ id: PANE, title: 'This chat' })
+  if (!placed.isPlaced) await $.ui.close({ id: PANE }).catch(() => undefined)
   await update($, panel, (p): Panel => ({ ...p, shown: placed.isPlaced ? 'pane' : 'none' }))
   if (placed.isPlaced) await readThisChat($)
 }
 
 async function readThisChat($: EngineInterface): Promise<void> {
+  const g = gen
   await refreshLive($)
   const turns = await $.session.turns()
   const was = await read($, panel)
-  const fresh = was.status === 'ready' && was.turns === turns && (await now($)) - was.readAt < STALE_MS
+  const fresh = was.status === 'ready' && was.turns === turns && was.ownKey === ownKey() && (await now($)) - was.readAt < STALE_MS
   if (reading || fresh) return
   reading = true
   try {
@@ -380,6 +408,7 @@ async function readThisChat($: EngineInterface): Promise<void> {
     ctx.questions = own.map(o => o.question)
     const empty = !ctx.first?.length && !ctx.recent?.length && !ctx.title
     const got = empty ? null : await readChat($, ctx, ctx.taken ?? [])
+    if (g !== gen) return // the conversation was swapped meanwhile: this read is for the old one
     if (!got) {
       const why = empty ? 'Nothing to read yet: send this chat a message first.' : 'Sonnet did not answer.'
       await update($, panel, (p): Panel => ({ ...p, status: 'failed', why }))
@@ -387,9 +416,10 @@ async function readThisChat($: EngineInterface): Promise<void> {
     }
     const options = fits([got.name, ...got.others], [...(ctx.taken ?? []), ctx.name ?? ''])
     const at = await now($)
-    await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options, turns, readAt: at }))
+    await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options, turns, readAt: at, ownKey: ownKey() }))
   } catch (err) {
-    await update($, panel, (p): Panel => ({ ...p, status: 'failed', why: `Could not read this chat: ${String(err).slice(0, 120)}` }))
+    if (g === gen)
+      await update($, panel, (p): Panel => ({ ...p, status: 'failed', why: `Could not read this chat: ${String(err).slice(0, 120)}` }))
   } finally {
     reading = false
   }
@@ -482,7 +512,7 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
           {claudeRow}
           {now.agents.map((a, i) => (
             <Text key={`agent${i}`} wrap="truncate-end">
-              <Text color={SKY}>◐ </Text>
+              {a.state === 'waiting' ? <Text color={AMBER}>● </Text> : a.state === 'pending' ? <Text dimColor>○ </Text> : <Text color={SKY}>◐ </Text>}
               {a.what}
               <Text dimColor>{` · ${a.mins}m${a.doing ? ` · ${a.doing}` : ''}`}</Text>
             </Text>
@@ -532,8 +562,9 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
     }
     return null
   }
+  const answered = p.ownKey === ownKey()
   const mine = own.map((o, i) =>
-    block(`own${i}`, o.title, p.extra[i] ? <Text>{p.extra[i]}</Text> : quiet('No answer yet.')),
+    block(`own${i}`, o.title, answered && p.extra[i] ? <Text>{p.extra[i]}</Text> : quiet('No answer yet.')),
   )
 
   return (
@@ -554,7 +585,9 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
       ) : (
         [...sections.map(one), ...mine]
       )}
-      <Box marginTop={1}>{quiet('Click a name to rename · ✦ closes')}</Box>
+      <Box marginTop={1}>
+        {quiet(`${!reading && p.status === 'ready' && sections.includes('rename') && p.options.length ? 'Click a name to rename · ' : ''}✦ closes`)}
+      </Box>
     </Box>
   )
 }
@@ -591,7 +624,8 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (!e.agentId) inTurn = false
     const done = await next(e)
-    if (!e.agentId && !settled) $.clock.after(1000, () => void tidySelf($))
+    // A turn cut short or failed gave no reply: it does not count toward naming.
+    if (!e.agentId && !settled && !e.isAborted) $.clock.after(1000, () => void tidySelf($))
     return done
   })
 
@@ -624,6 +658,8 @@ export const register: Register = (on, options) => {
       const { shown } = await read($, panel)
       if (shown === 'pane') await $.ui.close({ id: PANE }).catch(() => undefined)
       await update($, panel, (): Panel => EMPTY_PANEL)
+      gen++
+      reading = false
       settled = false
       pendingSelf = null
       nameFile = ''
@@ -695,6 +731,11 @@ export const register: Register = (on, options) => {
       return {}
     }
 
+    // A run already going: say so before paying for any Sonnet call.
+    if ((await worker($, ['--busy'])) === 'busy') {
+      $.ui.toast('Tidy is already running; it will finish on its own.', { timeoutMs: 6000 })
+      return {}
+    }
     // Name the chats that have none with Sonnet first; the worker falls back to Claude's title.
     const args = ['--detach']
     try {
@@ -716,7 +757,7 @@ export const register: Register = (on, options) => {
         )
         const where = await worker($, ['--where'])
         if (where && Object.keys(names).length) {
-          const file = where.replace(/[^/]+$/, 'names.json')
+          const file = where.replace(/[^/]+$/, `names-${Date.now()}.json`) // this run's own
           await $.fs.write(file, JSON.stringify(names))
           args.push('--names', file)
         }

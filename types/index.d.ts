@@ -24,6 +24,8 @@ export type Panel = {
   // Where it shows now: the side panel, the one-time row above the prompt that opens it in a
   // narrow window, or neither.
   shown: 'none' | 'pane' | 'ask'
+  // The questions of his own this read answered (his settings may have changed since).
+  ownKey: string
 }
 
 // Claude and its helpers right now, read from Claude Code every few seconds while the panel shows.
