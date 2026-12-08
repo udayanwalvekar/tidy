@@ -73,7 +73,7 @@ In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is ty
 
 ## Tested
 
-On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. A new test chat had no name or colour after replies 1 and 2, named and coloured itself right after reply 3, and its Claude carried on without remarking on it. The tests break each safety rule on purpose and fail when it is gone.
+On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. A new test chat (tidy 0.4.0, which waited for the 3rd reply) had no name or colour after replies 1 and 2, named and coloured itself right after reply 3, and its Claude carried on without remarking on it. The tests break each safety rule on purpose and fail when it is gone.
 
 On Claude Code 2.1.339, in a hidden test terminal: a new chat named itself "Goa trip plan for four friends" right after its 2nd reply; clicking ✦ opened the side panel; at 135 columns the one-time row opened it, and after that ✦ opened it straight away; picking a name renamed the chat and the ✦ followed. Sonnet's names for 18 real chats were checked by hand against the old short forms.
 
@@ -84,7 +84,7 @@ On older Claude Code (8 Dec, tidy 0.6.1): its tests pass unchanged on 2.1.333, 2
 ## Needs
 
 - macOS. Terminal tabs are typed into through AppleScript; chats in any other terminal set their own name and colour (see above)
-- Claude Code 2.1.333 or later. Older builds lack two things tidy uses: hearing `/clear`, `/resume`, `/branch` and `/rewind` (so a chat starts its name and panel afresh), and whether Claude is working or waiting (the panel's **Now**). Update with `claude update`.
+- Claude Code 2.1.333 or later. Older builds lack three things tidy uses: knowing when you run `/clear`, `/resume`, `/branch` or `/rewind` (so a chat starts its name and panel afresh), knowing whether Claude is working or waiting (the panel's **Now**), and structured replies from Sonnet. Update with `claude update`. On 2.1.333 to 2.1.336, a click on a suggested name can now and then be missed while the panel redraws (click again), and on 2.1.333 a chat that turns tidy on after it started may need a restart to get it.
 - `python3` (Homebrew or the Xcode command line tools)
 
 The first run may ask macOS to let Terminal control Terminal; allow it.
