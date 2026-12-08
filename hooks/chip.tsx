@@ -1,19 +1,31 @@
 import type { ClientModule } from 'claude-code'
 
 // The click target joined to the chat's name pill on the prompt's top rule: a ✦ in the pill's
-// own colours (black on the chat's colour). A left click that comes up on it tells the hooks
-// module, which opens the panel.
-type Props = { text: string; bg: string }
+// own colours (black on the chat's colour). Under the pointer it turns over (dark, the ✦ in the
+// chat's colour) and says "open" (or "close"), so it reads as a button; a terminal can't change the mouse
+// cursor itself. A left click that comes up on it tells the hooks module, which opens the panel.
+type Props = { text: string; hot: string; bg: string }
+type State = { hot: boolean }
 
-const Chip: ClientModule<Props> = (props, surface) => {
+const Chip: ClientModule<Props, State> = (props, surface) => {
   const { Text } = surface.elements
   surface.onPointer(e => {
-    // A press that comes up off the mark (dragged away) opens nothing.
+    const hot = surface.state?.hot ?? false
     const off = e.y !== 0 || e.x < 0 || (surface.columns > 0 && e.x >= surface.columns)
-    if (e.type === 'up' && e.button === 'left' && !off)
-      surface.post({ open: true })
+    // Lit only by a pointer resting over it (no button held); a press, a leave or a move off it
+    // puts it out, so it can't stay lit after a click or in a terminal that reports no hover.
+    const over = e.type === 'enter' || (e.type === 'move' && !e.button && !off)
+    const out = e.type === 'leave' || e.type === 'up' || e.type === 'down' || (e.type === 'move' && off)
+    if (over && !hot) surface.setState({ hot: true })
+    else if (out && hot) surface.setState({ hot: false })
+    // A press that comes up off the mark (dragged away) opens nothing.
+    if (e.type === 'up' && e.button === 'left' && !off) surface.post({ open: true })
   })
-  return (
+  return surface.state?.hot ? (
+    <Text bold color={props.bg} backgroundColor="#111111">
+      {props.hot}
+    </Text>
+  ) : (
     <Text color="inverseText" backgroundColor={props.bg}>
       {props.text}
     </Text>

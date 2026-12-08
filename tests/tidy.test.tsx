@@ -116,8 +116,9 @@ test('the namer: clean names, no repeats, at most 7 words', () => {
 })
 
 test('the ✦ sits left of the name when it fits, at the right end when not', () => {
-  expect(chipPlace('Spring sale invite email', 40)).toEqual({ text: ' ✦', right: 27 })
-  expect(chipPlace('Goa trip with four friends in January on a budget', 40)).toEqual({ text: '✦', right: 0 })
+  expect(chipPlace('Spring sale invite email', 40)).toEqual({ text: '  ✦ ', hot: ' ✦ open ', right: 27 })
+  expect(chipPlace('Spring sale invite email', 40, 'close').hot).toBe(' ✦ close ')
+  expect(chipPlace('Goa trip with four friends in January on a budget', 40)).toEqual({ text: '✦', hot: '✦', right: 0 })
   expect(cells('Plan 日本')).toBe(9) // wide characters take two cells
   expect(chipPlace('日本 trip', 40).right).toBe(cells('日本 trip') + 3)
 })
@@ -280,4 +281,24 @@ test('a failed last look at the chat never reads as "no name yet": nothing is re
   await clock.advance(2000)
   expect(w.commands).toEqual(['/rename Team pricing launch email', '/color green'])
   expect(w.models).toBe(1) // Sonnet's read was kept for the retry, not paid for twice
+})
+
+test('the ✦ turns over and says "open" under the pointer, and back when it leaves', async ($, on) => {
+  const w: World = { turns: 3, placed: true, commands: [], opened: 0, models: 0 }
+  world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await $.command.run({ command: 'rename', args: 'Pricing' } as never)
+  await $.command.run({ command: 'color', args: 'cyan' } as never)
+  const beside = await $.ui.mount(BESIDE)
+  const drawn = async () => JSON.stringify(await beside.drawn({ in: 'chip' }))
+  expect(await drawn()).not.toContain('open')
+  await beside.pointer({ type: 'enter', x: 1, y: 0 })
+  expect(await drawn()).toContain('✦ open')
+  await beside.pointer({ type: 'leave', x: 1, y: 0 })
+  expect(await drawn()).not.toContain('open')
+  await beside.pointer({ type: 'move', x: 1, y: 0 })
+  expect(await drawn()).toContain('✦ open')
+  await beside.pointer({ type: 'down', x: 1, y: 0, button: 'left' })
+  expect(await drawn()).not.toContain('open') // a press puts it out: it can't stick after a click
+  await beside.unmount()
 })
