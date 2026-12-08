@@ -1,6 +1,6 @@
 # tidy
 
-`/tidy` for Claude Code: gives every open chat a short name and its own `/color`, in the background, without waiting for the chat you type it in.
+`/tidy` for Claude Code: gives every open chat a name that says what it is doing, and its own `/color`, in the background. Click the ✦ beside a chat's name to see what that chat is building and pick a better name.
 
 If you run many Claude Code chats in terminal tabs, they end up with long or meaningless names and the same grey prompt bar. Type `/tidy` in any of them, even while it is busy, and every open chat that has **no name** gets a short one, and every chat that has **no colour** gets one. Chats you already named or coloured are left exactly as they are.
 
@@ -22,14 +22,33 @@ claude plugin install tidy --marketplace udayanwalvekar/tidy
 
 Type `/tidy` and press Enter, in any chat, at any time. It runs at once, even mid-turn (it does not wait in the queue), and says nothing to the chat's Claude. A small note in the corner says what it is doing, and a second one says what it set when it is done.
 
-- **Names** are a short form (about 18 characters) of the title Claude Code already gave the chat, e.g. "Refactor payment retry logic for checkout" becomes "Refactor payment". Names are kept unique across open chats.
+- **Names** come from Sonnet, which reads the chat (your first messages and Claude's first replies, the latest ones, and Claude Code's own title) and says what it is making or doing, in 1 to 7 words: "Spring sale invite email", "Checkout retry bug fix", not just "Spring sale". It fixes a name your voice typing misheard when the chat spells it right elsewhere. If Sonnet does not answer, the name is a short form of Claude Code's own title. Names are kept unique across open chats.
 - **Colours** are the eight `/color` choices, least-used first, random between equals, so open chats look different.
 
 ## New chats tidy themselves
 
-You do not have to type anything for new chats. Once Claude has given a chat its **3rd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Claude's own title, kept unique; the least-used colour). Quick one- or two-question chats are left as they are. It costs nothing extra: no AI call, just Claude's own title and a quick look at the other open chats. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
+You do not have to type anything for new chats. Once Claude has given a chat its **2nd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Sonnet's name, kept unique; the least-used colour). One-question chats are left as they are. The name costs one small Sonnet call (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
 
-Why after the 3rd reply and not at the start: a chat usually starts with a question, not a project name. Claude writes its title for the chat from that first question during its first reply, and in practice that title does not change later, so waiting costs nothing in quality and keeps throwaway chats untouched. To change the number, edit `AFTER_REPLIES` in `hooks/register.ts`.
+Why after the 2nd reply and not at the start: a chat usually starts with a question, not a project name; by the 2nd reply there is enough to say what it is doing. To change the number, edit `AFTER_REPLIES` in `hooks/register.tsx`.
+
+## What is this chat? Click ✦
+
+A chat with a name and a colour shows a small ✦ joined to its name on the prompt's top line (`── ✦ Spring sale invite email ─`). Click it for what that chat is about, read by Sonnet:
+
+- **Asked**: what you asked for, in a sentence.
+- **Building**: the thing being made, when that says more than the ask.
+- **Now**: where it stands, with Claude (working, waiting on you, or done) and each helper agent it has running, live.
+- **On you**: what waits on you (a question, a choice, a yes).
+- **Next**: what is left after that.
+- **Rename to**: three names that fit; click one to rename the chat.
+
+Click ✦ again to close it. The keyboard stays in your prompt. Opening it again within a few minutes, with nothing new in the chat, shows the same read at once.
+
+It always opens on the side. Claude Code seats a panel a plugin opens on a click only in a window at least 144 columns wide, unless you have opened that panel yourself before. So the very first time in a narrower window a row shows above the prompt with **Open the side panel**: press it once, and from then on ✦ opens the panel straight away, in every chat. Closing the panel with Claude Code's own ✕ (the grey bar on top) resets that; closing it with ✦ doesn't.
+
+**Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`).
+
+Why a ✦ and not the name itself: Claude Code draws the name and keeps clicks on it; the line right beside it is free. A very long name gets its ✦ at the right end instead. The ✦ needs the fullscreen layout (`"tui": "fullscreen"` in settings), as clicks do.
 
 ## How `/tidy` works, and what it will not do
 
@@ -56,21 +75,26 @@ In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is ty
 
 On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle of a reply, `/tidy` ran at once (the reply was still going), its first run named 2 chats and coloured 7: eight of those changes landed within 6 seconds, and the last waited for a chat with a message queued and went in when that chat finished. Chats with text half-typed or a question open were left alone. A new test chat had no name or colour after replies 1 and 2, named and coloured itself right after reply 3, and its Claude carried on without remarking on it. The tests break each safety rule on purpose and fail when it is gone.
 
+On Claude Code 2.1.339, in a hidden test terminal: a new chat named itself "Goa trip plan for four friends" right after its 2nd reply; clicking ✦ opened the side panel; at 135 columns the one-time row opened it, and after that ✦ opened it straight away; picking a name renamed the chat and the ✦ followed. Sonnet's names for 18 real chats were checked by hand against the old short forms.
+
 Outside Terminal, on Claude Code 2.1.332: a chat in a tmux session, loaded with this plugin, named and coloured itself (`/rename Terminal mailbox`, `/color orange`) within 3 seconds of a run, and the run counted both as done.
 
 ## Needs
 
 - macOS. Terminal tabs are typed into through AppleScript; chats in any other terminal set their own name and colour (see above)
-- Claude Code 2.1.337 or later
+- Claude Code 2.1.339 or later
 - `python3` (Homebrew or the Xcode command line tools)
 
 The first run may ask macOS to let Terminal control Terminal; allow it.
 
 ## Files
 
-- `hooks/register.ts` registers `/tidy`, starts the worker, shows the notes, tidies a chat after its 3rd reply, and takes the chat's share from the mailbox
-- `worker/tidy.py` finds the chats, plans, types and checks (`--dry-run` prints the plan and types nothing; `--self <chat id>` says what one chat lacks; `--mail <chat id>` gives one chat its share of the running `/tidy`)
-- `tests/test_tidy.py` checks the safety rules: `python3 -I tests/test_tidy.py`
+- `hooks/register.tsx` registers `/tidy`, asks Sonnet for names, starts the worker, shows the notes, tidies a chat after its 2nd reply, takes the chat's share from the mailbox, draws the ✦ and the panel
+- `hooks/namer.ts` the prompt Sonnet gets and what is done with its answer; where the ✦ goes
+- `hooks/chip.tsx` the ✦ itself, which hears the click
+- `worker/tidy.py` finds the chats, reads what the namer needs, plans, types and checks (`--dry-run` prints the plan and types nothing; `--self <chat id>` says what one chat lacks; `--context <chat id>` what Sonnet reads; `--mail <chat id>` gives one chat its share of the running `/tidy`)
+- `tests/test_tidy.py` checks the safety rules and what the namer reads: `python3 -I tests/test_tidy.py`
+- `tests/tidy.test.tsx` checks naming after the 2nd reply, the ✦, the one-time row, the side panel, renaming and the panel settings: `claude plugin test .`
 
 ## License
 

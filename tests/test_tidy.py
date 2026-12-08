@@ -202,6 +202,67 @@ fake["s-twin"] = ("/dev/ttys6", ("Refactor payment", "Refactor payment retry log
 check("self: unique against other chats", tidy.self_plan("s-bare", random.Random(3))["rename"], "Refactor payment retry logic")
 del fake["s-twin"]
 
+# What the namer reads: only what he typed and Claude wrote, never tools, notices or commands.
+import json as _json
+import tempfile as _tempfile
+check("said: plain text", tidy.said({"type": "user", "message": {"content": "Write the email"}}), "Write the email")
+check("said: text blocks", tidy.said({"type": "user", "message": {"content": [{"type": "text", "text": "Ads for the meetup"}]}}), "Ads for the meetup")
+check("said: tool result is not his", tidy.said({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}}), None)
+check("said: meta row", tidy.said({"type": "user", "isMeta": True, "message": {"content": "x"}}), None)
+check("said: task notice", tidy.said({"type": "user", "message": {"content": "<task-notification> done"}}), None)
+check("said: slash command", tidy.said({"type": "user", "message": {"content": "<command-name>/rename</command-name>"}}), None)
+check("said: reminder stripped", tidy.said({"type": "user", "message": {"content": "<system-reminder>x</system-reminder>Fix the bug"}}), "Fix the bug")
+check("said: sent mid-reply", tidy.said({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "No slash command", "origin": {"kind": "human"}}}), "No slash command")
+check("said: queued by a plugin is not his", tidy.said({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "x", "origin": {"kind": "plugin"}}}), None)
+check("said: other attachments", tidy.said({"type": "attachment", "attachment": {"type": "todo", "prompt": "x"}}), None)
+check("wrote: tool call only", tidy.wrote({"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}), None)
+
+rows = [{"type": "user", "message": {"content": f"ask {i}"}} if i % 2 == 0 else
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": f"reply {i}"}]}} for i in range(12)]
+rows.insert(1, {"type": "user", "message": {"content": [{"type": "tool_result", "content": "noise"}]}})
+with _tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+    f.write("\n".join(_json.dumps(r, separators=(",", ":")) for r in rows) + "\n")  # as Claude Code writes them
+real_transcript, tidy.transcript = tidy.transcript, lambda sid: f.name
+real_state2, tidy.chat_state = tidy.chat_state, lambda sid: (None, "Claude title", "red")
+ctx = tidy.chat_context("s-ctx")
+tidy.transcript, tidy.chat_state = real_transcript, real_state2
+os.remove(f.name)
+check("context: his first three", ctx["first"], ["ask 0", "ask 2", "ask 4"])
+check("context: Claude's first two", ctx["replies"], ["reply 1", "reply 3"])
+check("context: latest, without the first again", ctx["recent"], ["ask 6", "ask 8", "ask 10"])
+check("context: Claude's latest three", ctx["claude"], ["reply 7", "reply 9", "reply 11"])
+check("context: title", ctx["title"], "Claude title")
+
+# The namer's names: used as given, made unique, cleaned; none falls back to Claude's title.
+check("given name kept", tidy.given_name("Spring sale invite email", ["billing"]), "Spring sale invite email")
+check("given name made unique", tidy.given_name("Billing", ["billing"]), "Billing 2")
+check("given name cleaned", tidy.given_name('"Quoted" name', []), "Quoted name")
+check("no given name", tidy.given_name("", []), "")
+actions, notes, total = tidy.make_plan(random.Random(2), names={"s-bare": "Checkout retry bug fix"})
+check("plan uses the namer's name", [a["value"] for a in actions if a["sid"] == "s-bare" and a["cmd"] == "rename"], ["Checkout retry bug fix"])
+
+# A long name on the box's top line leaves few dashes: the box is still found.
+long_rule = "─" * 9 + " A seven word name that is quite long here ─"
+check("box under a long name", tidy.box_is_empty(f"x\n{long_rule}\n❯ \n{R}\n"), True)
+
+# Colours go before names, so a new long name never hides the box from the next typing.
+acts, _, _ = tidy.make_plan(random.Random(2), names={})
+cmds = [a["cmd"] for a in acts]
+check("colours before names", cmds == sorted(cmds, key=lambda c: c != "color"), True)
+
+# A long first message is not sent again as a latest one; a message stored twice counts once.
+big = "x" * 900
+rows2 = [{"type": "user", "message": {"content": big}}, {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+         {"type": "user", "message": {"content": "again"}}, {"type": "user", "message": {"content": "again"}}]
+with _tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f2:
+    f2.write("\n".join(_json.dumps(r, separators=(",", ":")) for r in rows2) + "\n")
+real_transcript, tidy.transcript = tidy.transcript, lambda sid: f2.name
+real_state3, tidy.chat_state = tidy.chat_state, lambda sid: (None, None, None)
+ctx2 = tidy.chat_context("s-ctx2", first_n=1)
+tidy.transcript, tidy.chat_state = real_transcript, real_state3
+os.remove(f2.name)
+check("long first message not repeated as latest", ctx2["recent"], ["again"])
+
 if FAILS:
     print("\n".join(FAILS))
     sys.exit(1)
