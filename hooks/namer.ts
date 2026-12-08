@@ -162,11 +162,26 @@ export function parseReading(text: string): Reading | null {
 export const CHAT_COLOURS = ['red', 'orange', 'blue', 'green', 'yellow', 'purple', 'pink', 'cyan']
 const MARK = '✦'
 
+// Terminal cells a string takes: two for wide characters (CJK, Hangul, fullwidth forms, most emoji).
+export function cells(s: string): number {
+  let n = 0
+  for (const ch of s) {
+    const c = ch.codePointAt(0) ?? 0
+    const wide =
+      (c >= 0x1100 && c <= 0x115f) || (c >= 0x2e80 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7a3) ||
+      (c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) ||
+      (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd)
+    const zero = (c >= 0x300 && c <= 0x36f) || c === 0x200d || (c >= 0xfe00 && c <= 0xfe0f)
+    n += zero ? 0 : wide ? 2 : 1
+  }
+  return n
+}
+
 export function chipPlace(
   name: string,
   floatColumns: number,
 ): { text: string; right: number } {
-  const width = [...name].length + 2 // the pill: a space either side
+  const width = cells(name) + 2 // the pill: a space either side
   if (width + 1 + 2 <= floatColumns) return { text: ` ${MARK}`, right: width + 1 } // " ✦" + " name "
   return { text: MARK, right: 0 } // on the last dash, after the pill: " name ✦"
 }

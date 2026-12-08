@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { chipPlace, cleanName, ownSections, panelSections, parseReading, uniqueName } from '../hooks/namer'
+import { cells, chipPlace, cleanName, ownSections, panelSections, parseReading, uniqueName } from '../hooks/namer'
 
 // Run: claude plugin test <this plugin's folder>. Nothing real is touched: the worker, the
 // model, the panes and the commands are all answered by hooks beneath the plugin.
@@ -26,6 +26,9 @@ type World = {
   name?: string
   colour?: string
   onModel?: () => void
+  busy?: boolean
+  failModel?: boolean
+  paneUp?: boolean
 }
 
 function world(on: On, w: World) {
@@ -34,7 +37,7 @@ function world(on: On, w: World) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.id', () => ({ value: 'test-session-0001' }))
   on('session.turns', () => ({ value: w.turns }))
-  on('session.info', () => ({ value: { transcriptPath: '', state: { status: 'idle' } } }))
+  on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.busy ? 'busy' : 'idle' } } }))
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
   on('process.run', (_, e) => {
     const argv = e.argv.join(' ')
@@ -49,6 +52,7 @@ function world(on: On, w: World) {
   on('model.complete', () => {
     w.models++
     w.onModel?.()
+    if (w.failModel) return { value: { isAnswered: false, reason: 'overloaded' } } as never
     return { value: { isAnswered: true, text: READING, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } }
   })
   on('command.run', (_, e) => {
@@ -59,10 +63,14 @@ function world(on: On, w: World) {
   })
   on('ui.open', () => {
     w.opened++
+    w.paneUp = w.placed
     return { value: w.placed ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } }
   })
-  on('ui.close', () => ({ value: undefined }))
-  on('ui.panes', () => ({ value: [] }))
+  on('ui.close', () => {
+    w.paneUp = false
+    return { value: undefined }
+  })
+  on('ui.panes', () => ({ value: w.paneUp ? [{ id: 'tidy-name', title: 'This chat', isShown: true, isFocused: false, isPlaced: true }] : [] }))
   on('agent.list', () => ({
     value: [{ id: 'a1', description: 'Check the email on phones', type: 'general-purpose', status: 'running', taskStatus: 'running', label: 'Looking at 3 phone sizes', startTime: 0, cwd: '/', kind: 'local_agent', tokenCount: 0, tokenSamples: [] }],
   }) as never)
@@ -108,6 +116,8 @@ test('the namer: clean names, no repeats, at most 7 words', () => {
 test('the ✦ sits left of the name when it fits, at the right end when not', () => {
   expect(chipPlace('Spring sale invite email', 40)).toEqual({ text: ' ✦', right: 27 })
   expect(chipPlace('Goa trip with four friends in January on a budget', 40)).toEqual({ text: '✦', right: 0 })
+  expect(cells('Plan 日本')).toBe(9) // wide characters take two cells
+  expect(chipPlace('日本 trip', 40).right).toBe(cells('日本 trip') + 3)
 })
 
 test('a new chat names itself with Sonnet after its 2nd reply, not before', async ($, on) => {
@@ -211,4 +221,46 @@ test('panel settings: unknown words are skipped, nothing known means the default
     { title: 'Risks', question: 'what could go wrong?' },
     { title: 'Cost', question: 'spent so far?' },
   ])
+})
+
+test('a chat busy at its 2nd reply still gets its colour later, never skipped', async ($, on) => {
+  const w: World = { turns: 2, placed: true, commands: [], opened: 0, models: 0, name: 'His own name', busy: true }
+  const clock = world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  const end = (id: string) => $.turn.complete({ turnId: id, reason: 'end_turn', text: 'ok', answer: 'ok', durationMs: 1, isAborted: false, category: null, explanation: null } as never)
+  await end('t2')
+  await clock.advance(2000)
+  expect(w.commands).toEqual([])
+  w.busy = false
+  w.turns = 3
+  await end('t3')
+  await clock.advance(2000)
+  expect(w.commands).toEqual(['/color green'])
+})
+
+test('a failed read: Retry reads again, and ✦ still closes the panel', async ($, on) => {
+  const w: World = { turns: 3, placed: true, commands: [], opened: 0, models: 0, failModel: true }
+  world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await $.command.run({ command: 'rename', args: 'Pricing' } as never)
+  await $.command.run({ command: 'color', args: 'cyan' } as never)
+  const click = async () => {
+    const b = await $.ui.mount(BESIDE)
+    await b.pointer({ type: 'up', x: 1, y: 0, button: 'left' })
+    await b.unmount()
+  }
+  await click()
+  let pane = await $.ui.mount(PANE)
+  expect((await pane.find({ type: 'Text', text: /Sonnet did not answer/ }))?.text).toBeTruthy()
+  w.failModel = false
+  await pane.press({ key: 'retry' })
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect((await pane.find({ type: 'Text', text: /You asked for a launch email/ }))?.text).toBeTruthy()
+  await pane.unmount()
+  const opened = w.opened
+  await click() // ✦ closes it
+  expect(w.paneUp).toBe(false)
+  await click() // and opens it again
+  expect(w.opened).toBe(opened + 1)
 })

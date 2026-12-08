@@ -451,10 +451,10 @@ def self_plan(sid, rng=random):
         return {}
     others = [c for c in chats if c["sid"] != sid]
     out = {}
-    if not me["custom"] and me["title"]:
-        name = unique_name(me["title"], [c["custom"] for c in others if c["custom"]])
-        if name:
-            out["rename"] = name
+    if not me["custom"]:
+        # The short form of Claude's own title, the fallback when the namer does not answer;
+        # "" while Claude has not titled the chat yet (the namer may still name it).
+        out["rename"] = unique_name(me["title"], [c["custom"] for c in others if c["custom"]]) if me["title"] else ""
     if not me["colour"]:
         out["color"] = pick_colours([c["colour"] for c in others if c["colour"]], 1, rng)[0]
     return out

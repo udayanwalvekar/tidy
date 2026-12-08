@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
 import type { Label, Live, Panel } from '../types'
-import { CHAT_COLOURS, SCHEMA, SYSTEM, chipPlace, cleanName, namerPrompt, ownSections, panelSections, parseReading, uniqueName } from './namer'
+import { CHAT_COLOURS, SCHEMA, SYSTEM, chipPlace, namerPrompt, ownSections, panelSections, parseReading, uniqueName } from './namer'
 import type { Context, Reading, Section } from './namer'
 
 // Also, on its own: once Claude has given a chat its 2nd reply, a chat with no name or no
@@ -138,30 +138,38 @@ async function tidySelf($: EngineInterface): Promise<void> {
       return
     }
     const plan = JSON.parse(out || '{}') as SelfPlan
-    if (plan.rename) {
-      // Sonnet's name if it answers, else the short form of Claude's title the worker gave.
+    if ('rename' in plan) {
+      // Sonnet's name if it answers, else the short form of Claude's title the worker gave
+      // (empty while Claude has not titled the chat yet: then try again after the next reply).
       if (pendingSelf?.sid !== sid) {
         const ctx = JSON.parse((await worker($, ['--context', sid])) || '{}') as Context
         ctx.questions = own.map(o => o.question)
         const got = await readChat($, ctx, ctx.taken ?? []).catch(() => null)
-        pendingSelf = { sid, got: got && { ...got, others: fits(got.others, ctx.taken ?? []) }, fallback: plan.rename }
+        pendingSelf = { sid, got: got && { ...got, others: fits(got.others, ctx.taken ?? []) }, fallback: plan.rename ?? '' }
       }
-      // The read took seconds: only name the chat it was read for, only if it is still unnamed,
-      // and only between replies (a rename asked mid-reply lands after it, over his own).
-      const again = JSON.parse((await worker($, ['--self', sid])) || '{}') as SelfPlan
-      if ((await $.session.id()) !== sid || !(await idle($))) return
+      // The read took seconds. The slow look at the other chats' names comes first; then, with
+      // nothing slow in between: only the chat it was read for, only if it is still unnamed on
+      // disk, only between replies (a rename asked mid-reply lands after it, over his own).
+      const taken = (JSON.parse((await worker($, ['--context', sid])) || '{}') as Context).taken ?? []
       const { got, fallback } = pendingSelf
-      if (again.rename) {
-        const taken = JSON.parse((await worker($, ['--context', sid])) || '{}').taken ?? []
-        await apply($, 'rename', (got && uniqueName(got.name, taken)) || fallback)
+      const name = (got && uniqueName(got.name, taken)) || fallback
+      if (!name) return
+      const disk = JSON.parse((await worker($, ['--label', sid])) || '{}') as { name?: string; colour?: string }
+      if ((await $.session.id()) !== sid || !(await idle($))) return
+      if (!disk.name) {
+        await apply($, 'rename', name)
         if (got) {
           const at = await now($)
           await update($, panel, (p): Panel => ({ ...p, ...readOf(got), options: got.others, turns, readAt: at }))
         }
       }
-      plan.color = again.color
+      if (disk.colour) plan.color = undefined
     }
-    if (plan.color && (await idle($))) await apply($, 'color', plan.color)
+    // A colour only between replies too; busy now: try again after the next reply, never skip it.
+    if (plan.color) {
+      if (!(await idle($))) return
+      await apply($, 'color', plan.color)
+    }
     settled = true
     pendingSelf = null
   } catch {
@@ -335,11 +343,9 @@ let reading = false
 // this chat and the next ones. A second ✦ closes it (as the mod, which keeps that). The panel
 // leaves the keyboard in the prompt.
 async function openPanel($: EngineInterface): Promise<void> {
-  const { shown, status } = await read($, panel)
+  const { shown } = await read($, panel)
   const paneOpen = shown === 'pane' && (await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)
-  // Open and showing a read: a click closes it. Open on a failed read: a click reads again.
-  if (paneOpen && status !== 'failed') return closePanel($)
-  if (shown === 'ask') return closePanel($)
+  if (paneOpen || shown === 'ask') return closePanel($)
   if (!paneOpen) {
     const placed = await $.ui.open({ id: PANE, title: 'This chat' })
     if (!placed.isPlaced) {
@@ -375,7 +381,7 @@ async function readThisChat($: EngineInterface): Promise<void> {
     const empty = !ctx.first?.length && !ctx.recent?.length && !ctx.title
     const got = empty ? null : await readChat($, ctx, ctx.taken ?? [])
     if (!got) {
-      const why = empty ? 'Nothing to read yet: send this chat a message first.' : 'Sonnet did not answer. Click ✦ again to retry.'
+      const why = empty ? 'Nothing to read yet: send this chat a message first.' : 'Sonnet did not answer.'
       await update($, panel, (p): Panel => ({ ...p, status: 'failed', why }))
       return
     }
@@ -541,7 +547,10 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
           <Text color={SKY}>◐ Sonnet is reading this chat…</Text>
         </Box>
       ) : p.status === 'failed' ? (
-        <Box marginTop={1}>{quiet(p.why)}</Box>
+        <Box marginTop={1} flexDirection="row" gap={2}>
+          {quiet(p.why)}
+          <Button key="retry" variant="primary" label="Retry" onPress={() => readThisChat($)} />
+        </Box>
       ) : (
         [...sections.map(one), ...mine]
       )}
@@ -552,14 +561,17 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
 
 // The one-time row above the prompt in a narrow window: the press Claude Code needs to seat the
 // side panel there, and after which every ✦ opens it straight away.
-function askRow(els: Els, $: EngineInterface, l: Label) {
+function askRow(els: Els, $: EngineInterface, l: Label, columns: number) {
   const { Box, Text, Button } = els
+  // From 110 columns one press is enough for good; narrower, Claude Code never docks a panel
+  // beside the chat (it opens above the prompt), and asks for the press each time.
+  const once = columns >= 110
   const chat = CHAT_COLOURS.includes(l.colour) ? `${l.colour}_FOR_SUBAGENTS_ONLY` : 'claude'
   return (
     <Box flexDirection="row" gap={2} paddingX={1}>
       <Text color={chat}>✦</Text>
-      <Button key="side" variant="primary" label="Open the side panel" onPress={() => openAsked($)} />
-      <Text dimColor>once: after this, ✦ opens it straight away</Text>
+      <Button key="side" variant="primary" label={once ? 'Open the side panel' : 'Open the panel'} onPress={() => openAsked($)} />
+      <Text dimColor>{once ? 'once: after this, ✦ opens it straight away' : 'this window is too narrow for a side panel'}</Text>
       <Button key="later" plain label="✕" onPress={() => closePanel($)} />
     </Box>
   )
@@ -598,7 +610,7 @@ export const register: Register = (on, options) => {
       $.clock.after(500, () => void loadLabel($))
       $.clock.every(LABEL_EVERY_MS, () => void watchName($))
       $.clock.every(LIVE_EVERY_MS, () => {
-        void read($, panel).then(p => (p.shown !== 'none' ? refreshLive($) : undefined)).catch(() => undefined)
+        void read($, panel).then(p => (p.shown === 'pane' ? refreshLive($) : undefined)).catch(() => undefined)
       })
     }
     return next(e)
@@ -623,17 +635,22 @@ export const register: Register = (on, options) => {
     return done
   })
 
+  // Closed with Claude Code's own ✕ (or by anything but us): the next ✦ opens it again.
+  on('ui.close', async ($, e, next) => {
+    const done = await next(e)
+    if (e.id === PANE) await update($, panel, (p): Panel => (p.shown === 'pane' ? { ...p, shown: 'none' } : p)).catch(() => undefined)
+    return done
+  })
+
   // Hear this chat's own /rename and /color, typed or run, so the clickable name keeps up.
   on('command.run', { command: 'rename' }, async ($, e, next) => {
     const done = await next(e)
-    const name = cleanName(e.args)
-    if (name) await update($, label, l => ({ ...l, name })).catch(() => undefined)
+    await loadLabel($) // what the chat really took: Claude Code refuses a name another chat has
     return done
   })
   on('command.run', { command: 'color' }, async ($, e, next) => {
     const done = await next(e)
-    const colour = String(e.args ?? '').trim().toLowerCase()
-    if (colour) await update($, label, l => ({ ...l, colour })).catch(() => undefined)
+    await loadLabel($)
     return done
   })
 
@@ -668,7 +685,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const p = await read($, panel)
     if (p.shown !== 'ask' || e.props.hasSurvey) return next(e)
-    return askRow($.ui.resolve(e), $, await read($, label))
+    return askRow($.ui.resolve(e), $, await read($, label), e.viewport?.columns ?? e.props.bodyColumns)
   })
 
   on('command.run', { command: 'tidy' }, async $ => {
