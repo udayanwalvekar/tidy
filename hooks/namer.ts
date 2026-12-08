@@ -180,10 +180,12 @@ export function cells(s: string): number {
 export function chipPlace(
   name: string,
   floatColumns: number,
-): { text: string; right: number } {
+): { text: string; hot: string; right: number } {
   const width = cells(name) + 2 // the pill: a space either side
-  if (width + 1 + 2 <= floatColumns) return { text: ` ${MARK}`, right: width + 1 } // " ✦" + " name "
-  return { text: MARK, right: 0 } // on the last dash, after the pill: " name ✦"
+  // "  ✦ " joined to the pill's left, and under the pointer " ✦ open " in its place (same
+  // right edge, so it grows to the left); the wider of the two must fit.
+  if (width + 1 + 8 <= floatColumns) return { text: `  ${MARK} `, hot: ` ${MARK} open `, right: width + 1 }
+  return { text: MARK, hot: MARK, right: 0 } // a long name: on the last dash, after the pill
 }
 
 

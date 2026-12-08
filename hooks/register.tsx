@@ -360,6 +360,8 @@ async function refreshLive($: EngineInterface): Promise<void> {
 }
 
 let reading = false
+let askSeq = 0
+const ASK_MS = 20000
 
 // A click on ✦ opens the side panel, always (his call, 8 Dec 2026). Claude Code seats a panel a
 // mod opens by itself (a click on a drawing is not a press it counts as the person's) in a
@@ -377,6 +379,11 @@ async function openPanel($: EngineInterface): Promise<void> {
     if (!placed.isPlaced) {
       await $.ui.close({ id: PANE }).catch(() => undefined) // never later, by surprise
       await update($, panel, (p): Panel => ({ ...p, shown: 'ask' }))
+      // Never left standing: if the row can't show (no room above a tall prompt), it goes away.
+      const asked = ++askSeq
+      $.clock.after(ASK_MS, () => {
+        if (asked === askSeq) void update($, panel, (p): Panel => (p.shown === 'ask' ? { ...p, shown: 'none' } : p)).catch(() => undefined)
+      })
       return
     }
     await update($, panel, (p): Panel => ({ ...p, shown: 'pane' }))
@@ -672,7 +679,14 @@ export const register: Register = (on, options) => {
   })
 
   // Closed with Claude Code's own ✕ (or by anything but us): the next ✦ opens it again.
+  // Closed with Claude Code's own ✕: tidy closes it itself instead. Claude Code counts a panel
+  // a person closed by hand as never opened by them, and then wants a press again before a ✦
+  // may open it in a window under 144 columns; a close by the mod keeps that.
   on('ui.close', async ($, e, next) => {
+    if (e.id === PANE && e.origin?.kind === 'person') {
+      $.clock.after(0, () => void closePanel($).catch(() => undefined))
+      return { value: undefined } // answered here: Claude Code's own close doesn't run
+    }
     const done = await next(e)
     if (e.id === PANE) await update($, panel, (p): Panel => (p.shown === 'pane' ? { ...p, shown: 'none' } : p)).catch(() => undefined)
     return done
@@ -701,14 +715,15 @@ export const register: Register = (on, options) => {
     if (e.surface !== 'terminal') return next(e)
     const l = await read($, label)
     if (!l.name || !CHAT_COLOURS.includes(l.colour)) return next(e)
-    // The one-time row above the prompt carries its own ✦, and would push this one off the line.
-    if ((await read($, panel)).shown === 'ask') return next(e)
-    const { text, right } = chipPlace(l.name, e.props.floatColumns)
+    // Never hidden: it is the only way in. While the one-time row shows above the prompt, the
+    // line it sits on is one row further down from where the drawing is anchored.
+    const down = (await read($, panel)).shown === 'ask' ? -3 : -2
+    const { text, hot, right } = chipPlace(l.name, e.props.floatColumns)
     const { Box, Client } = $.ui.resolve(e)
     return (
       <Box width={0}>
-        <Box position="absolute" anchor="above" bottom={-2} right={right}>
-          <Client key="chip" module="./chip.tsx" props={{ text, bg: `${l.colour}_FOR_SUBAGENTS_ONLY` }} />
+        <Box position="absolute" anchor="above" bottom={down} right={right}>
+          <Client key="chip" module="./chip.tsx" props={{ text, hot, bg: `${l.colour}_FOR_SUBAGENTS_ONLY` }} />
         </Box>
       </Box>
     )
