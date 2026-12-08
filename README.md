@@ -77,12 +77,14 @@ On macOS with Terminal and Claude Code 2.1.337: typed into a chat in the middle 
 
 On Claude Code 2.1.339, in a hidden test terminal: a new chat named itself "Goa trip plan for four friends" right after its 2nd reply; clicking ✦ opened the side panel; at 135 columns the one-time row opened it, and after that ✦ opened it straight away; picking a name renamed the chat and the ✦ followed. Sonnet's names for 18 real chats were checked by hand against the old short forms.
 
-Outside Terminal, on Claude Code 2.1.332: a chat in a tmux session, loaded with this plugin, named and coloured itself (`/rename Terminal mailbox`, `/color orange`) within 3 seconds of a run, and the run counted both as done.
+Outside Terminal, on Claude Code 2.1.332 (tidy 0.5.0, before Sonnet names and the ✦): a chat in a tmux session, loaded with this plugin, named and coloured itself (`/rename Terminal mailbox`, `/color orange`) within 3 seconds of a run, and the run counted both as done.
+
+On older Claude Code (8 Dec, tidy 0.6.1): its tests pass unchanged on 2.1.333, 2.1.335, 2.1.336 and 2.1.337. On 2.1.333, in a hidden test terminal 135 columns wide, a new chat named itself "Goa weekend beach and stay" right after its 2nd reply and took a colour; clicking ✦ opened the side panel (Asked, Now, On you, Next, Rename to); picking a name renamed the chat.
 
 ## Needs
 
 - macOS. Terminal tabs are typed into through AppleScript; chats in any other terminal set their own name and colour (see above)
-- Claude Code 2.1.339 or later
+- Claude Code 2.1.333 or later. Older builds lack two things tidy uses: hearing `/clear`, `/resume`, `/branch` and `/rewind` (so a chat starts its name and panel afresh), and whether Claude is working or waiting (the panel's **Now**). Update with `claude update`.
 - `python3` (Homebrew or the Xcode command line tools)
 
 The first run may ask macOS to let Terminal control Terminal; allow it.
