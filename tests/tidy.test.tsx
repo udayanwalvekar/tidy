@@ -30,13 +30,14 @@ type World = {
   failModel?: boolean
   paneUp?: boolean
   labelFails?: boolean
+  sid?: string
 }
 
 function world(on: On, w: World) {
   const clock = mock.clock(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('session.id', () => ({ value: 'test-session-0001' }))
+  on('session.id', () => ({ value: w.sid ?? 'test-session-0001' }))
   on('session.turns', () => ({ value: w.turns }))
   on('session.info', () => ({ value: { transcriptPath: '', state: { status: w.busy ? 'busy' : 'idle' } } }))
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
@@ -197,7 +198,42 @@ test('a name he sets while Sonnet is reading stands', async ($, on) => {
   expect(w.commands).toEqual(['/color green'])
 })
 
-// A conversation swap (/clear, /resume) is not raised by this test kit; checked live instead.
+const reply = (turnId: string) =>
+  ({ turnId, reason: 'end_turn', text: 'ok', answer: 'ok', durationMs: 1, isAborted: false, category: null, explanation: null }) as never
+const renames = (w: World) => w.commands.filter(c => c.startsWith('/rename')).length
+
+test('a typed /clear starts the chat afresh: the new conversation names itself again', async ($, on) => {
+  const w: World = { turns: 2, placed: true, commands: [], opened: 0, models: 0 }
+  const clock = world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await $.turn.complete(reply('t2'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(1)
+  // /clear: a new conversation with no name or colour yet, two replies into it.
+  await $.command.run({ command: 'clear', args: '' } as never)
+  w.name = undefined
+  w.colour = undefined
+  await $.turn.complete(reply('t4'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(2)
+})
+
+test('a swap nobody typed (a plan\'s clear context: new session id) is noticed within seconds', async ($, on) => {
+  const w: World = { turns: 2, placed: true, commands: [], opened: 0, models: 0 }
+  const clock = world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(5000)
+  await $.turn.complete(reply('t2'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(1)
+  w.sid = 'test-session-0002'
+  w.name = undefined
+  w.colour = undefined
+  await clock.advance(5000) // the name check runs every 4 s
+  await $.turn.complete(reply('t4'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(2)
+})
 
 test('his own panel: sections he leaves out are gone, his own questions are answered', { options: { panel_sections: 'on_you, rename', own_sections: 'Risks: what could go wrong?' } }, async ($, on) => {
   const w: World = { turns: 3, placed: true, commands: [], opened: 0, models: 0 }

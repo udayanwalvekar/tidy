@@ -95,7 +95,7 @@ async function worker($: EngineInterface, args: string[], timeoutMs = 15000): Pr
   return r.exitCode === 0 ? r.stdout.trim() : '' // a failed run must never read as "no name yet"
 }
 
-// Bumped when /clear, /resume or /branch swaps the conversation: work started for the old one
+// Bumped when /clear, /resume, /branch, /rewind or a plan's clear context swaps the conversation: work started for the old one
 // (a Sonnet read, a rename) checks it before landing, and is dropped if it moved.
 let gen = 0
 
@@ -636,8 +636,20 @@ async function startAfresh($: EngineInterface): Promise<void> {
     nameSeen = -1
     await loadLabel($)
   } catch {
-    // the next session.start or rename sets it right
+    // the next rename sets it right
   }
+  chatSid = await $.session.id().catch(() => chatSid)
+}
+
+// The session id this chat last had. A swap nobody typed (a plan's "clear context", another
+// mod's load) gives the chat a new id: the name check every few seconds notices and starts afresh.
+let chatSid = ''
+
+async function watchSwap($: EngineInterface): Promise<void> {
+  const sid = await $.session.id().catch(() => '')
+  if (!sid) return
+  if (chatSid && sid !== chatSid) await startAfresh($)
+  chatSid = sid
 }
 
 export const register: Register = (on, options) => {
@@ -670,7 +682,7 @@ export const register: Register = (on, options) => {
     if (e.isInteractive) {
       $.clock.after(1000, () => void watchMail($)) // not in -p or SDK runs
       $.clock.after(500, () => void loadLabel($))
-      $.clock.every(LABEL_EVERY_MS, () => void watchName($))
+      $.clock.every(LABEL_EVERY_MS, () => void watchSwap($).then(() => watchName($)))
       $.clock.every(LIVE_EVERY_MS, () => {
         void read($, panel).then(p => (p.shown === 'pane' ? refreshLive($) : undefined)).catch(() => undefined)
       })
@@ -683,12 +695,14 @@ export const register: Register = (on, options) => {
   // Heard as the command typed, not as session.load: that event arrived in Claude Code 2.1.333,
   // and a hook on an event a build lacks stops the whole module loading there (2.1.332 is the
   // stable release in Dec 2026). A session.* glob was tried: it also hears every $.session call
-  // and prints "hook was skipped" lines in the chat on 2.1.332.
+  // and prints "hook was skipped" lines in the chat on 2.1.332. Swaps nobody types (a plan's
+  // clear context) change the session id, which watchSwap notices within a few seconds. An
+  // Esc Esc rewind keeps the id, so only a typed /rewind starts the panel afresh.
   on('command.run', { command: ['clear', 'reset', 'new', 'resume', 'branch', 'rewind'] }, async ($, e, next) => {
     const done = await next(e)
     await startAfresh($)
     return done
-  }).catch(($, e, next) => (next.called ? {} : next(e))) // tidy failing never stops the person's /clear
+  }).catch(($, e, next) => next(e)) // tidy failing never stops or changes the person's /clear
 
   // Closed with Claude Code's own ✕ (or by anything but us): the next ✦ opens it again.
   // Closed with Claude Code's own ✕: tidy closes it itself instead. Claude Code counts a panel
