@@ -148,10 +148,11 @@ async function tidySelf($: EngineInterface): Promise<void> {
     // Still this conversation, between replies, and what the chat has now, read from disk last
     // with nothing slow after it. A failed read gives up for now (try after the next reply).
     const still = async (): Promise<{ name: string; colour: string } | null> => {
-      const disk = JSON.parse((await worker($, ['--label', sid])) || 'null') as { name?: unknown; colour?: unknown } | null
+      const disk = JSON.parse((await worker($, ['--label', sid])) || 'null') as { name?: unknown; colour?: unknown; stale?: unknown } | null
       if (!disk || typeof disk.name !== 'string' || typeof disk.colour !== 'string') return null
       if (g !== gen || (await $.session.id()) !== sid || !(await idle($))) return null
-      return { name: disk.name, colour: disk.colour }
+      // A name /clear carried over from one tidy chose counts as none: the new conversation gets its own.
+      return { name: disk.stale === true ? '' : disk.name, colour: disk.colour }
     }
     let named = !('rename' in plan)
     if (!named) {
@@ -173,6 +174,7 @@ async function tidySelf($: EngineInterface): Promise<void> {
       else if (name) {
         await apply($, 'rename', name)
         named = (await read($, label)).name === name // Claude Code refuses a name another chat took
+        if (named) await worker($, ['--gave', sid, name]) // tidy chose it: after /clear it is replaced
         // Its read fills the panel only if it is of this reply; an older one is read afresh on open.
         if (named && got && pendingSelf?.turns === turns) {
           const at = await now($)
