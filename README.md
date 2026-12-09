@@ -29,7 +29,7 @@ Type `/tidy` and press Enter, in any chat, at any time. It runs at once, even mi
 
 You do not have to type anything for new chats. Once Claude has given a chat its **2nd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Sonnet's name, kept unique; the least-used colour). One-question chats are left as they are. The name costs one small Sonnet call (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
 
-After `/clear` the chat is about something new, so it names itself again after the new conversation's 2nd reply (Claude Code carries the old name over; tidy replaces it). A name you typed yourself with `/rename` stays through `/clear`.
+After `/clear` the chat is about something new. Claude Code carries the old name over; if tidy chose that name, the chat names itself again after the new conversation's 2nd reply. A name you typed with `/rename` or picked in the ✦ panel stays through `/clear`. Tidy keeps a list of the names it chose (one small file per conversation in `~/.claude/tidy/given/`); names it gave before 0.6.3 are not on it, so those stay too.
 
 Why after the 2nd reply and not at the start: a chat usually starts with a question, not a project name; by the 2nd reply there is enough to say what it is doing. To change the number, edit `AFTER_REPLIES` in `hooks/register.tsx`.
 

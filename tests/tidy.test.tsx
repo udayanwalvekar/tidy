@@ -32,6 +32,7 @@ type World = {
   labelFails?: boolean
   sid?: string
   stale?: boolean // its name is one /clear carried over from tidy's own
+  gave?: string[] // names tidy noted as its own choice (--gave)
 }
 
 function world(on: On, w: World) {
@@ -44,6 +45,10 @@ function world(on: On, w: World) {
   on('fs.stat', () => ({ value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false } }))
   on('process.run', (_, e) => {
     const argv = e.argv.join(' ')
+    if (argv.includes('--gave')) {
+      w.gave = [...(w.gave ?? []), String(e.argv[e.argv.length - 1])]
+      return { value: { stdout: '', stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     // The chat as the worker would read it: what it lacks, what it is about, what it has.
     const out = argv.includes('--self')
       ? { ...(w.name && !w.stale ? {} : { rename: 'Team pricing' }), ...(w.colour ? {} : { color: 'green' }) }
@@ -174,6 +179,7 @@ test('in a narrow window the first ✦ offers the side panel once; then it opens
   await pane.press({ key: 'opt0' })
   await pane.unmount()
   expect(w.commands).toEqual(['/rename Team pricing launch email'])
+  expect(w.gave).toBe(undefined) // his pick, not tidy's: it stays through /clear
 
   const band2 = await $.ui.mount(BAND)
   expect(await band2.find({ type: 'Button' })).toBe(undefined) // the one-time row is gone
@@ -229,6 +235,7 @@ test('after /clear, a name carried over from tidy\'s own is replaced; one he typ
   await $.turn.complete(reply('t2'))
   await clock.advance(2000)
   expect(renames(w)).toBe(1)
+  expect(w.gave).toEqual(['Team pricing launch email']) // tidy's own choice, noted
   // /clear: Claude Code carries the name into the new conversation; the colour goes.
   await $.command.run({ command: 'clear', args: '' } as never)
   w.stale = true

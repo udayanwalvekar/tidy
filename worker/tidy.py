@@ -235,36 +235,82 @@ def cleared_from(path):
             e = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(e, dict) or e.get("type") != "derived-from":
+        if not isinstance(e, dict) or e.get("type") != "derived-from" or not isinstance(e.get("sessions"), list):
             continue
-        for d in e.get("sessions") or []:
+        for d in e["sessions"]:
             if isinstance(d, dict) and d.get("via") == "clear" and isinstance(d.get("id"), str):
                 return d["id"]
     return None
 
 
+def given_dir():
+    return os.path.join(os.path.dirname(MAILBOX), "given")
+
+
+def record_given(sid, name):
+    """Note the name tidy itself chose for this conversation (one small file per conversation)."""
+    if not re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid or "") or not name:
+        return
+    try:
+        os.makedirs(given_dir(), exist_ok=True)
+        tmp = os.path.join(given_dir(), f".{sid}.tmp")
+        with open(tmp, "w") as f:
+            f.write(name)
+        os.replace(tmp, os.path.join(given_dir(), sid))
+    except OSError:
+        pass
+
+
+def tidy_gave(sid):
+    try:
+        with open(os.path.join(given_dir(), sid)) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def side_title(path, sid):
+    """(name, who set it) from the conversation's custom-title.json, or (None, None)."""
+    try:
+        with open(os.path.join(os.path.dirname(path), sid, "custom-title.json")) as f:
+            e = json.load(f)
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(e, dict):
+        return None, None
+    return e.get("customTitle"), e.get("by")
+
+
 def stale_name(sid):
-    """A name /clear carried over from one tidy (or another command) gave the old conversation.
+    """A name /clear carried over from one tidy chose for an earlier conversation.
 
     On /clear Claude Code copies the old name into the new conversation ("by": "carried" in its
-    custom-title.json). The new conversation is about something new, so that name counts as none
-    and the chat names itself again. A name he typed ("by": "user") or a hook set stays.
+    custom-title.json). The new conversation is about something new, so a name tidy chose counts
+    as none there and the chat names itself again. Any other name (typed, picked in the panel,
+    set by a hook, or given before tidy kept its list) stays. Claude Code's own "by" cannot tell
+    these apart: tidy's typed /tidy runs read as "user", panel picks as "command".
     Udayan, 9 Dec 2026: "yes" to fixing "after /clear and a new topic, the chat takes its old name back".
     """
-    seen = set()
-    while sid and sid not in seen and len(seen) < 6:
-        seen.add(sid)
-        path = transcript(sid)
+    path = transcript(sid)
+    if not path:
+        return False
+    name, by = side_title(path, sid)
+    if by != "carried" or not name:
+        return False
+    seen = {sid}
+    while len(seen) < 8:
+        old = cleared_from(path)
+        if not old or old in seen:
+            return False
+        seen.add(old)
+        if tidy_gave(old) == name:
+            return True
+        path = transcript(old)
         if not path:
             return False
-        try:
-            with open(os.path.join(os.path.dirname(path), sid, "custom-title.json")) as f:
-                by = json.load(f).get("by")
-        except (OSError, ValueError, AttributeError):
-            return False
-        if by != "carried":
-            return len(seen) > 1 and by == "command"
-        sid = cleared_from(path)  # whose name it was: follow it back, through several /clears
+        old_name, old_by = side_title(path, old)
+        if old_by != "carried" or old_name != name:
+            return False  # where the name started, and tidy did not choose it there
     return False
 
 
@@ -686,6 +732,9 @@ def execute(actions, log=print):
             done.append(describe(act))
         else:
             skipped.append(f"{describe(act)} ({gave_up(act)})")
+    for act in actions:
+        if act["cmd"] == "rename" and describe(act) in done:
+            record_given(act["sid"], act["value"])  # tidy chose it: after /clear it is replaced
     return done, skipped
 
 
@@ -780,6 +829,10 @@ def main():
     if "--mail" in args:
         i = args.index("--mail")
         print(json.dumps(mail_plan(args[i + 1] if i + 1 < len(args) else "")))
+        return 0
+    if "--gave" in args:
+        i = args.index("--gave")
+        record_given(args[i + 1] if i + 1 < len(args) else "", args[i + 2] if i + 2 < len(args) else "")
         return 0
     if "--where" in args:
         print(MAILBOX)
