@@ -263,6 +263,52 @@ tidy.transcript, tidy.chat_state = real_transcript, real_state3
 os.remove(f2.name)
 check("long first message not repeated as latest", ctx2["recent"], ["again"])
 
+# A name /clear carried over: tidy's own (by "command") counts as none, his typed one stays.
+import json as _j3
+import shutil as _sh3
+import tempfile as _t3
+_spec3 = importlib.util.spec_from_file_location("tidy_fresh", os.path.join(HERE, "..", "worker", "tidy.py"))
+t3 = importlib.util.module_from_spec(_spec3)
+_spec3.loader.exec_module(t3)  # earlier tests left fakes in `tidy`
+_proj = _t3.mkdtemp()
+t3.PROJECTS = _proj
+os.makedirs(os.path.join(_proj, "p"))
+
+
+def _chat(sid, by, from_sid=None):
+    with open(os.path.join(_proj, "p", f"{sid}.jsonl"), "w") as f:
+        f.write(_j3.dumps({"type": "custom-title", "customTitle": "Black cat name pick", "sessionId": sid}) + "\n")
+        if from_sid:
+            f.write(_j3.dumps({"type": "derived-from", "v": 1, "sessionId": sid,
+                               "sessions": [{"type": "claude_code_session", "id": from_sid, "via": "clear"}]}) + "\n")
+    os.makedirs(os.path.join(_proj, "p", sid), exist_ok=True)
+    with open(os.path.join(_proj, "p", sid, "custom-title.json"), "w") as f:
+        _j3.dump({"customTitle": "Black cat name pick", "by": by}, f)
+
+
+_chat("aaaaaaaa-tidy", "command")
+_chat("bbbbbbbb-clear", "carried", "aaaaaaaa-tidy")
+_chat("cccccccc-clear2", "carried", "bbbbbbbb-clear")
+_chat("dddddddd-his", "user")
+_chat("eeeeeeee-clear", "carried", "dddddddd-his")
+_chat("ffffffff-hook", "hook")
+_chat("gggggggg-clear", "carried", "ffffffff-hook")
+check("tidy's name carried by /clear is stale", t3.stale_name("bbbbbbbb-clear"), True)
+check("through two /clears", t3.stale_name("cccccccc-clear2"), True)
+check("his typed name carried by /clear stays", t3.stale_name("eeeeeeee-clear"), False)
+check("a hook's name carried by /clear stays", t3.stale_name("gggggggg-clear"), False)
+check("a name not carried is never stale", t3.stale_name("aaaaaaaa-tidy"), False)
+check("an unknown chat is not stale", t3.stale_name("zzzzzzzz-none"), False)
+t3.agents = lambda: {"bbbbbbbb-clear": {"pid": 1}, "eeeeeeee-clear": {"pid": 2}}
+t3.proc = lambda pid: (f"tty{pid}", None)
+t3.terminal_ttys = lambda: {"tty1", "tty2"}
+check("the chat with tidy's carried name names itself again", "rename" in t3.self_plan("bbbbbbbb-clear", random.Random(1)), True)
+check("the chat with his carried name does not", "rename" in t3.self_plan("eeeeeeee-clear", random.Random(1)), False)
+_acts, _notes, _n = t3.make_plan(random.Random(1), names={"bbbbbbbb-clear": "Marathon pacing tips"})
+check("a /tidy run renames only the stale one",
+      [(a["sid"], a["value"]) for a in _acts if a["cmd"] == "rename"], [("bbbbbbbb-clear", "Marathon pacing tips")])
+_sh3.rmtree(_proj)
+
 if FAILS:
     print("\n".join(FAILS))
     sys.exit(1)

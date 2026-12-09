@@ -220,6 +220,54 @@ def chat_state(sid):
     return custom, title, colour
 
 
+def cleared_from(path):
+    """The conversation a /clear started this one from (its id), or None. Claude Code writes a
+    "derived-from" line near the top of the new conversation."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return None
+    for line in head.splitlines():
+        if "derived-from" not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("type") != "derived-from":
+            continue
+        for d in e.get("sessions") or []:
+            if isinstance(d, dict) and d.get("via") == "clear" and isinstance(d.get("id"), str):
+                return d["id"]
+    return None
+
+
+def stale_name(sid):
+    """A name /clear carried over from one tidy (or another command) gave the old conversation.
+
+    On /clear Claude Code copies the old name into the new conversation ("by": "carried" in its
+    custom-title.json). The new conversation is about something new, so that name counts as none
+    and the chat names itself again. A name he typed ("by": "user") or a hook set stays.
+    Udayan, 9 Dec 2026: "yes" to fixing "after /clear and a new topic, the chat takes its old name back".
+    """
+    seen = set()
+    while sid and sid not in seen and len(seen) < 6:
+        seen.add(sid)
+        path = transcript(sid)
+        if not path:
+            return False
+        try:
+            with open(os.path.join(os.path.dirname(path), sid, "custom-title.json")) as f:
+                by = json.load(f).get("by")
+        except (OSError, ValueError, AttributeError):
+            return False
+        if by != "carried":
+            return len(seen) > 1 and by == "command"
+        sid = cleared_from(path)  # whose name it was: follow it back, through several /clears
+    return False
+
+
 HEAD = 8 * 1024 * 1024  # how far into a chat to look for its first messages
 NOISE = ("<command-", "<local-command", "<task-notification", "<system-reminder", "Caveat:",
          "[Request interrupted", "<bash-", "<user-memory-input")
@@ -437,6 +485,7 @@ def open_chats(live=None):
         tty, _ = proc(a.get("pid"))
         custom, title, colour = chat_state(sid)
         chats.append({"sid": sid, "pid": a.get("pid"), "tty": tty, "custom": custom, "title": title,
+                      "stale": bool(custom) and stale_name(sid),
                       "colour": colour, "label": custom or (shorten(title) if title else a.get("name") or sid[:8])})
     return chats
 
@@ -453,7 +502,7 @@ def self_plan(sid, rng=random):
         return {}
     others = [c for c in chats if c["sid"] != sid]
     out = {}
-    if not me["custom"]:
+    if not me["custom"] or me["stale"]:
         # The short form of Claude's own title, the fallback when the namer does not answer;
         # "" while Claude has not titled the chat yet (the namer may still name it).
         out["rename"] = unique_name(me["title"], [c["custom"] for c in others if c["custom"]]) if me["title"] else ""
@@ -479,11 +528,11 @@ def make_plan(rng=random, names=None):
         c["via"] = "tab" if c["tty"] in ttys else "mailbox"
     left_alone = [c for c in chats if not c["tty"]]
     for c in left_alone:
-        if not c["custom"] or not c["colour"]:
+        if not c["custom"] or c["stale"] or not c["colour"]:
             notes.append(f"{c['label']}: not in a terminal, left alone")
     chats = [c for c in chats if c["tty"]]
     for c in chats:
-        if c["custom"]:
+        if c["custom"] and not c["stale"]:
             continue
         name = given_name(names.get(c["sid"]), taken) or (unique_name(c["title"], taken) if c["title"] else "")
         if not name:
@@ -548,7 +597,7 @@ def mail_plan(sid):
         return {}
     custom, _, colour = chat_state(sid)
     out = {}
-    if isinstance(share.get("rename"), str) and not custom:
+    if isinstance(share.get("rename"), str) and (not custom or stale_name(sid)):
         out["rename"] = clean_name(share["rename"])
     if share.get("color") in COLOURS and not colour:
         out["color"] = share["color"]
@@ -602,7 +651,7 @@ def execute(actions, log=print):
                 done.append(what)
                 log(f"{time.strftime('%H:%M:%S')} done {what}")
                 continue
-            if (act["cmd"] == "rename" and custom) or (act["cmd"] == "color" and colour):
+            if (act["cmd"] == "rename" and custom and not stale_name(act["sid"])) or (act["cmd"] == "color" and colour):
                 continue  # someone named or coloured it meanwhile: theirs stands
             if act["via"] == "mailbox":
                 if not watching(act["sid"]) and time.time() - begun >= ANSWER_FOR:
@@ -751,14 +800,16 @@ def main():
     if "--label" in args:
         i = args.index("--label")
         sid = args[i + 1] if i + 1 < len(args) else ""
-        custom, _, colour = chat_state(sid) if re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid) else (None, None, None)
-        print(json.dumps({"name": custom or "", "colour": colour or ""}))
+        ok = re.fullmatch(r"[0-9A-Za-z_-]{8,64}", sid)
+        custom, _, colour = chat_state(sid) if ok else (None, None, None)
+        # stale: a name /clear carried over, which the chat replaces with one of its own
+        print(json.dumps({"name": custom or "", "colour": colour or "", "stale": bool(ok and custom and stale_name(sid))}))
         return 0
     if "--unnamed" in args:
         chats = open_chats()
         taken = [c["custom"] for c in chats if c["custom"]]
         print(json.dumps({"taken": taken, "chats": [dict(chat_context(c["sid"]), sid=c["sid"])
-                                                    for c in chats if not c["custom"] and c["tty"]]}))
+                                                    for c in chats if (not c["custom"] or c["stale"]) and c["tty"]]}))
         return 0
     names = {}
     if "--names" in args:

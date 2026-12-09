@@ -148,10 +148,11 @@ async function tidySelf($: EngineInterface): Promise<void> {
     // Still this conversation, between replies, and what the chat has now, read from disk last
     // with nothing slow after it. A failed read gives up for now (try after the next reply).
     const still = async (): Promise<{ name: string; colour: string } | null> => {
-      const disk = JSON.parse((await worker($, ['--label', sid])) || 'null') as { name?: unknown; colour?: unknown } | null
+      const disk = JSON.parse((await worker($, ['--label', sid])) || 'null') as { name?: unknown; colour?: unknown; stale?: unknown } | null
       if (!disk || typeof disk.name !== 'string' || typeof disk.colour !== 'string') return null
       if (g !== gen || (await $.session.id()) !== sid || !(await idle($))) return null
-      return { name: disk.name, colour: disk.colour }
+      // A name /clear carried over from tidy's own counts as none: the new conversation gets its own.
+      return { name: disk.stale === true ? '' : disk.name, colour: disk.colour }
     }
     let named = !('rename' in plan)
     if (!named) {

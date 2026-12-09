@@ -29,6 +29,8 @@ Type `/tidy` and press Enter, in any chat, at any time. It runs at once, even mi
 
 You do not have to type anything for new chats. Once Claude has given a chat its **2nd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Sonnet's name, kept unique; the least-used colour). One-question chats are left as they are. The name costs one small Sonnet call (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
 
+After `/clear` the chat is about something new, so it names itself again after the new conversation's 2nd reply (Claude Code carries the old name over; tidy replaces it). A name you typed yourself with `/rename` stays through `/clear`.
+
 Why after the 2nd reply and not at the start: a chat usually starts with a question, not a project name; by the 2nd reply there is enough to say what it is doing. To change the number, edit `AFTER_REPLIES` in `hooks/register.tsx`.
 
 ## What is this chat? Click ✦
@@ -81,7 +83,7 @@ Outside Terminal, on Claude Code 2.1.332 (tidy 0.5.0, before Sonnet names and th
 
 On older Claude Code (8 Dec, tidy 0.6.1): its tests pass unchanged on 2.1.333, 2.1.335, 2.1.336 and 2.1.337. On 2.1.333, in a hidden test terminal 135 columns wide, a new chat named itself "Goa weekend beach and stay" right after its 2nd reply and took a colour; clicking ✦ opened the side panel (Asked, Now, On you, Next, Rename to); picking a name renamed the chat.
 
-On Claude Code's stable release (9 Dec, tidy 0.6.2, 2.1.332): tests pass on 2.1.332 and 2.1.340. On 2.1.332, in a hidden test terminal 135 columns wide, a new chat named itself ("Goa weekend beach picks") after its 2nd reply and took a colour; ✦ opened the side panel; clicking a suggested name renamed the chat; typing `/clear` reached tidy (checked with a marker file, on 2.1.340 too).
+On Claude Code's stable release (9 Dec, tidy 0.6.2, 2.1.332): tests pass on 2.1.332 and 2.1.340. On 2.1.332, in a hidden test terminal 135 columns wide, a new chat named itself ("Goa weekend beach picks") after its 2nd reply and took a colour; ✦ opened the side panel; clicking a suggested name renamed the chat; typing `/clear` reached tidy (checked with a marker file, on 2.1.340 too). After `/clear` and a new topic, a chat tidy had named took a new name ("Black cat name pick" became "First marathon tips"), and a name typed with `/rename` stayed, on 2.1.332 and 2.1.340 (tidy 0.6.3).
 
 ## Needs
 

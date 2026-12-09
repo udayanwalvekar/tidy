@@ -31,6 +31,7 @@ type World = {
   paneUp?: boolean
   labelFails?: boolean
   sid?: string
+  stale?: boolean // its name is one /clear carried over from tidy's own
 }
 
 function world(on: On, w: World) {
@@ -45,10 +46,10 @@ function world(on: On, w: World) {
     const argv = e.argv.join(' ')
     // The chat as the worker would read it: what it lacks, what it is about, what it has.
     const out = argv.includes('--self')
-      ? { ...(w.name ? {} : { rename: 'Team pricing' }), ...(w.colour ? {} : { color: 'green' }) }
+      ? { ...(w.name && !w.stale ? {} : { rename: 'Team pricing' }), ...(w.colour ? {} : { color: 'green' }) }
       : argv.includes('--context')
         ? { first: ['Write a launch email for the team pricing page'], title: 'Team pricing launch email draft', name: w.name ?? null, taken: ['billing'] }
-        : { name: w.name ?? '', colour: w.colour ?? '' }
+        : { name: w.name ?? '', colour: w.colour ?? '', stale: !!w.stale }
     const failed = w.labelFails && argv.includes('--label')
     return { value: { stdout: failed ? '' : JSON.stringify(out), stderr: failed ? 'boom' : '', exitCode: failed ? 1 : 0, isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -60,7 +61,10 @@ function world(on: On, w: World) {
   })
   on('command.run', (_, e) => {
     w.commands.push(`/${e.command} ${e.args}`)
-    if (e.command === 'rename') w.name = String(e.args)
+    if (e.command === 'rename') {
+      w.name = String(e.args)
+      w.stale = false
+    }
     if (e.command === 'color') w.colour = String(e.args)
     return {}
   })
@@ -216,6 +220,30 @@ test('a typed /clear starts the chat afresh: the new conversation names itself a
   await $.turn.complete(reply('t4'))
   await clock.advance(2000)
   expect(renames(w)).toBe(2)
+})
+
+test('after /clear, a name carried over from tidy\'s own is replaced; one he typed stays', async ($, on) => {
+  const w: World = { turns: 2, placed: true, commands: [], opened: 0, models: 0 }
+  const clock = world(on, w)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
+  await $.turn.complete(reply('t2'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(1)
+  // /clear: Claude Code carries the name into the new conversation; the colour goes.
+  await $.command.run({ command: 'clear', args: '' } as never)
+  w.stale = true
+  w.colour = undefined
+  await $.turn.complete(reply('t4'))
+  await clock.advance(2000)
+  expect(renames(w)).toBe(2)
+  expect(w.stale).toBe(false)
+  // He types his own name, then /clear again: carried, but his, so it stays.
+  await $.command.run({ command: 'rename', args: 'My marathon plan' } as never)
+  await $.command.run({ command: 'clear', args: '' } as never)
+  w.colour = undefined
+  await $.turn.complete(reply('t6'))
+  await clock.advance(2000)
+  expect(w.name).toBe('My marathon plan')
 })
 
 test('a swap nobody typed (a plan\'s clear context: new session id) is noticed within seconds', async ($, on) => {
