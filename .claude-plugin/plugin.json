@@ -1,6 +1,6 @@
 {
   "name": "tidy",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "/tidy names and colours your open Claude Code chats (names by Sonnet); click the \u2726 beside a chat's name for what it is building and names that fit",
   "author": {
     "name": "Udayan Walvekar"

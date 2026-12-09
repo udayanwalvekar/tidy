@@ -81,10 +81,12 @@ Outside Terminal, on Claude Code 2.1.332 (tidy 0.5.0, before Sonnet names and th
 
 On older Claude Code (8 Dec, tidy 0.6.1): its tests pass unchanged on 2.1.333, 2.1.335, 2.1.336 and 2.1.337. On 2.1.333, in a hidden test terminal 135 columns wide, a new chat named itself "Goa weekend beach and stay" right after its 2nd reply and took a colour; clicking ✦ opened the side panel (Asked, Now, On you, Next, Rename to); picking a name renamed the chat.
 
+On Claude Code's stable release (9 Dec, tidy 0.6.2, 2.1.332): tests pass on 2.1.332 and 2.1.340. On 2.1.332, in a hidden test terminal 135 columns wide, a new chat named itself ("Goa weekend beach picks") after its 2nd reply and took a colour; ✦ opened the side panel; clicking a suggested name renamed the chat; typing `/clear` reached tidy (checked with a marker file, on 2.1.340 too).
+
 ## Needs
 
 - macOS. Terminal tabs are typed into through AppleScript; chats in any other terminal set their own name and colour (see above)
-- Claude Code 2.1.333 or later. Older builds lack three things tidy uses: knowing when you run `/clear`, `/resume`, `/branch` or `/rewind` (so a chat starts its name and panel afresh), knowing whether Claude is working or waiting (the panel's **Now**), and structured replies from Sonnet. Update with `claude update`. On 2.1.333 to 2.1.336, a click on a suggested name can now and then be missed while the panel redraws (click again), and on 2.1.333 a chat that turns tidy on after it started may need a restart to get it.
+- Claude Code 2.1.332 or later: the stable release works, not only the newest. On 2.1.332 the panel's **Now** can say working or done but not that Claude waits on you, and Sonnet's replies come without Claude Code's structured-output check (tidy reads them either way). Update with `claude update`. On 2.1.333 to 2.1.336, a click on a suggested name can now and then be missed while the panel redraws (click again), and on 2.1.332 and 2.1.333 a chat that turns tidy on after it started may need a restart to get it.
 - `python3` (Homebrew or the Xcode command line tools)
 
 The first run may ask macOS to let Terminal control Terminal; allow it.

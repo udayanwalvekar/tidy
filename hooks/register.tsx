@@ -352,7 +352,10 @@ async function refreshLive($: EngineInterface): Promise<void> {
         mins: Math.max(0, Math.round((at - a.startTime) / 60000)),
         doing: ((a.label || '').split('\n')[0] ?? '').trim().slice(0, 90),
       }))
-    const state: Live['state'] = st?.status === 'busy' ? 'working' : st?.status === 'waiting' ? 'waiting' : 'idle'
+    // Claude Code before 2.1.333 (the stable release in Dec 2026) gives no state: tidy's own turn
+    // tracking says working or not; waiting on you is not known there.
+    const status = st?.status ?? (inTurn ? 'busy' : 'idle')
+    const state: Live['state'] = status === 'busy' ? 'working' : status === 'waiting' ? 'waiting' : 'idle'
     await update($, live, (): Live => ({ state, waitingFor: st?.waitingFor ?? '', agents, at }))
   } catch {
     // keep the last reading
@@ -619,6 +622,24 @@ function askRow(els: Els, $: EngineInterface, l: Label, columns: number) {
 
 // ---------- hooks ----------
 
+// The conversation under this chat changed (/clear, /resume, /branch, /rewind): forget the old one's name and panel.
+async function startAfresh($: EngineInterface): Promise<void> {
+  try {
+    const { shown } = await read($, panel)
+    if (shown === 'pane') await $.ui.close({ id: PANE }).catch(() => undefined)
+    await update($, panel, (): Panel => EMPTY_PANEL)
+    gen++
+    reading = false
+    settled = false
+    pendingSelf = null
+    nameFile = ''
+    nameSeen = -1
+    await loadLabel($)
+  } catch {
+    // the next session.start or rename sets it right
+  }
+}
+
 export const register: Register = (on, options) => {
   sections = panelSections(options?.panel_sections)
   own = ownSections(options?.own_sections)
@@ -659,24 +680,15 @@ export const register: Register = (on, options) => {
 
   // /clear, /resume, /branch or /rewind swap the conversation under the same process, and
   // session.start does not run again: start this chat's name, panel and self-naming afresh.
-  on('session.load', async ($, e, next) => {
+  // Heard as the command typed, not as session.load: that event arrived in Claude Code 2.1.333,
+  // and a hook on an event a build lacks stops the whole module loading there (2.1.332 is the
+  // stable release in Dec 2026). A session.* glob was tried: it also hears every $.session call
+  // and prints "hook was skipped" lines in the chat on 2.1.332.
+  on('command.run', { command: ['clear', 'reset', 'new', 'resume', 'branch', 'rewind'] }, async ($, e, next) => {
     const done = await next(e)
-    try {
-      const { shown } = await read($, panel)
-      if (shown === 'pane') await $.ui.close({ id: PANE }).catch(() => undefined)
-      await update($, panel, (): Panel => EMPTY_PANEL)
-      gen++
-      reading = false
-      settled = false
-      pendingSelf = null
-      nameFile = ''
-      nameSeen = -1
-      await loadLabel($)
-    } catch {
-      // the next session.start or rename sets it right
-    }
+    await startAfresh($)
     return done
-  })
+  }).catch(($, e, next) => (next.called ? {} : next(e))) // tidy failing never stops the person's /clear
 
   // Closed with Claude Code's own ✕ (or by anything but us): the next ✦ opens it again.
   // Closed with Claude Code's own ✕: tidy closes it itself instead. Claude Code counts a panel
