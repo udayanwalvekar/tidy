@@ -2,37 +2,31 @@
 
 Every Claude Code chat gets two things:
 
-1. **It renames itself, automatically.** After Claude's 2nd reply, the chat gets a short name that says what it is doing, and its own colour.
-2. **Click ✦ to see where it stands.** Click the ✦ by a chat's name to see what you asked, where it stands, and what's waiting on you.
+1. It renames itself automatically.
+2. Clicking the ✦ by its name shows what you asked, where it stands, and what's waiting on you.
 
 ```
 /plugin install tidy --marketplace udayanwalvekar/tidy
 ```
 
-## 1. Chats rename themselves
+## 1. It renames itself automatically
 
 ![The same chat twice. After Claude's 1st reply the prompt line has no name. After the 2nd reply tidy has named the chat "Duplicate Stripe webhook question" and coloured it purple, and the name shows on the prompt line](docs/renames-itself.png)
 
-You don't type anything. Once Claude has given a chat its 2nd reply, tidy names and colours it:
+You don't type anything. After Claude's 2nd reply, tidy gives the chat a short name that says what it is doing ("Checkout retry bug fix", "Spring sale invite email"), and its own colour, so your open chats look different.
 
-- **The name** says what the chat is making or doing, in 1 to 7 words: "Spring sale invite email", "Checkout retry bug fix", not just "Spring sale". Sonnet writes it from the chat (your first messages and Claude's first replies, the latest ones, and Claude Code's own title), and fixes a name your voice typing misheard when the chat spells it right elsewhere. No two open chats get the same name.
-- **The colour** is one of the eight `/color` choices: the one your open chats use least (random between equals), so they look different.
 - **Names and colours you set yourself stay.** tidy only fills in what a chat is missing.
 - **Chats that were already open:** type `/tidy` in any chat, and every open chat with no name or no colour gets one, at once.
 
-Why the 2nd reply: a chat usually starts with a question, not a project; by the 2nd reply there is enough to say what it is doing. One-question chats are left as they are.
+## 2. Click ✦ to see three things
 
-## 2. Click ✦ to see where a chat stands
+![A chat tidy named "Spring houseplant sale email", with a "Click here" mark on the ✦ at the start of its name on the prompt line, and the side panel that click opens, with Asked, Now and On you marked 1, 2 and 3, then Next and three names to pick from](docs/click-to-see.png)
 
-![A chat tidy named "Spring houseplant sale email", with a "Click here" mark on the ✦ at the start of its name on the prompt line, and the side panel that click opens: Asked, Now, On you, then Next and three names to pick from](docs/click-to-see.png)
+Once a chat has its name and colour, a ✦ sits by the name. Click it and a side panel opens with three things:
 
-Click the ✦ by a chat's name. A side panel opens with three things:
-
-- **Asked**: what you asked for, in a sentence.
-- **Now**: where it stands: Claude working, waiting on you or done, and each helper agent it has running, live.
-- **On you**: what waits on you (a question, a choice, a yes).
-
-Under them, **Next** says what is left after that, and **Rename to** offers three names that fit: click one to rename the chat. When the thing being made says more than the ask, a **Building** line shows too. Sonnet reads the chat to fill the panel.
+1. **Asked**: what you asked for, in a sentence.
+2. **Now**: where it stands: Claude working, waiting on you or done, and any helper agents it has running, live.
+3. **On you**: what's waiting on you (a question, a choice, a yes).
 
 Click ✦ again to close it. The keyboard stays in your prompt.
 
@@ -52,6 +46,9 @@ claude plugin install tidy --marketplace udayanwalvekar/tidy
 
 ## More on naming
 
+- **The name** says what the chat is making or doing, in 1 to 7 words: "Spring sale invite email", not just "Spring sale". Sonnet writes it from the chat (your first messages and Claude's first replies, the latest ones, and Claude Code's own title), and fixes a name your voice typing misheard when the chat spells it right elsewhere. No two open chats get the same name.
+- **The colour** is one of the eight `/color` choices: the one your open chats use least, random between equals.
+- **Why the 2nd reply:** a chat usually starts with a question, not a project; by the 2nd reply there is enough to say what it is doing. One-question chats are left as they are.
 - **You see two short lines** in a chat when it names itself, as if you had typed them: `/rename <name>` and `/color <colour>`.
 - **Cost:** one small Sonnet call per name (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. If Sonnet does not answer, the name is a short form of Claude Code's own title.
 - **`/tidy` runs at once,** even mid-reply (it does not wait in the queue), and writes nothing into the chat you type it in, so that chat's Claude never sees it. A small note in the corner says what it is doing, and a second one says what it set when it is done.
@@ -60,6 +57,7 @@ claude plugin install tidy --marketplace udayanwalvekar/tidy
 
 ## More on the panel
 
+- **Under the three things:** **Next** says what is left after that, and **Rename to** offers three names that fit: click one to rename the chat. When the thing being made says more than the ask, a **Building** line shows too. Sonnet reads the chat to fill the panel.
 - **Opening it again** within a few minutes, with nothing new in the chat, shows the same read at once.
 - **It always opens on the side.** Claude Code seats a panel a plugin opens on a click only in a window at least 144 columns wide, unless you have opened that panel yourself before. So the very first time in a narrower window a row shows above the prompt with **Open the side panel**: press it once, and from then on ✦ opens the panel straight away, in every chat. Closing the panel with Claude Code's own ✕ (the grey bar on top) resets that; closing it with ✦ doesn't.
 - **Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`).
