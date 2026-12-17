@@ -1,7 +1,7 @@
 {
   "name": "tidy",
   "version": "0.6.3",
-  "description": "/tidy names and colours your open Claude Code chats (names by Sonnet); click the \u2726 beside a chat's name for what it is building and names that fit",
+  "description": "Gives every Claude Code chat a name that says what it is doing, and its own colour. New chats name themselves; /tidy names every open chat that has none; click the \u2726 beside a chat's name to see what it is working on.",
   "author": {
     "name": "Udayan Walvekar"
   },
