@@ -1,10 +1,34 @@
 # tidy
 
-tidy gives every Claude Code chat a name that says what it is doing, and its own colour. New chats name themselves after Claude's 2nd reply, and `/tidy` names and colours every open chat that has none, at once. Click the ✦ beside a chat's name to see what it is working on and pick a better name.
+Every Claude Code chat gets two things:
 
-![A Claude Code chat that tidy named "Spring houseplant sale email" and coloured blue, with the ✦ panel open beside it: what was asked, where it stands, what waits on you, what is next, and three names to pick from](docs/panel.png)
+1. It renames itself automatically.
+2. Clicking the ✦ by its name shows what you asked, where it stands, and what's waiting on you.
 
-If you run many Claude Code chats in terminal tabs, they end up with long or meaningless names and the same grey prompt bar. Type `/tidy` in any of them, even while it is busy, and every open chat that has **no name** gets a short one, and every chat that has **no colour** gets one. Chats you already named or coloured are left exactly as they are.
+```
+/plugin install tidy --marketplace udayanwalvekar/tidy
+```
+
+## 1. It renames itself automatically
+
+![The same chat twice. After Claude's 1st reply the prompt line has no name. After the 2nd reply tidy has named the chat "Duplicate Stripe webhook question" and coloured it purple, and the name shows on the prompt line](docs/renames-itself.png)
+
+You don't type anything. After Claude's 2nd reply, tidy gives the chat a short name that says what it is doing ("Checkout retry bug fix", "Spring sale invite email"), and its own colour, so your open chats look different.
+
+- **Names and colours you set yourself stay.** tidy only fills in what a chat is missing.
+- **Chats that were already open:** type `/tidy` in any chat, and every open chat with no name or no colour gets one, at once.
+
+## 2. Click ✦ to see three things
+
+![A chat tidy named "Spring houseplant sale email", with a "Click here" mark on the ✦ at the start of its name on the prompt line, and the side panel that click opens, with Asked, Now and On you marked 1, 2 and 3, then Next and three names to pick from](docs/click-to-see.png)
+
+Once a chat has its name and colour, a ✦ sits by the name. Click it and a side panel opens with three things:
+
+1. **Asked**: what you asked for, in a sentence.
+2. **Now**: where it stands: Claude working, waiting on you or done, and any helper agents it has running, live.
+3. **On you**: what's waiting on you (a question, a choice, a yes).
+
+Click ✦ again to close it. The keyboard stays in your prompt.
 
 ## Install
 
@@ -20,41 +44,24 @@ Answer `y` to add the marketplace, then pick a scope (user scope = every chat). 
 claude plugin install tidy --marketplace udayanwalvekar/tidy
 ```
 
-## Use
+## More on naming
 
-Type `/tidy` and press Enter, in any chat, at any time. It runs at once, even mid-turn (it does not wait in the queue), and says nothing to the chat's Claude. A small note in the corner says what it is doing, and a second one says what it set when it is done.
+- **The name** says what the chat is making or doing, in 1 to 7 words: "Spring sale invite email", not just "Spring sale". Sonnet writes it from the chat (your first messages and Claude's first replies, the latest ones, and Claude Code's own title), and fixes a name your voice typing misheard when the chat spells it right elsewhere. No two open chats get the same name.
+- **The colour** is one of the eight `/color` choices: the one your open chats use least, random between equals.
+- **Why the 2nd reply:** a chat usually starts with a question, not a project; by the 2nd reply there is enough to say what it is doing. One-question chats are left as they are.
+- **You see two short lines** in a chat when it names itself, as if you had typed them: `/rename <name>` and `/color <colour>`.
+- **Cost:** one small Sonnet call per name (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. If Sonnet does not answer, the name is a short form of Claude Code's own title.
+- **`/tidy` runs at once,** even mid-reply (it does not wait in the queue), and writes nothing into the chat you type it in, so that chat's Claude never sees it. A small note in the corner says what it is doing, and a second one says what it set when it is done.
+- **After `/clear`** the chat is about something new. Claude Code carries the old name over; if tidy chose that name, the chat names itself again after the new conversation's 2nd reply. A name you typed with `/rename` or picked in the ✦ panel stays through `/clear`. tidy keeps a list of the names it chose (one small file per conversation in `~/.claude/tidy/given/`); names it gave before 0.6.3 are not on it, so those stay too.
+- **To name chats after a different reply,** edit `AFTER_REPLIES` in `hooks/register.tsx`.
 
-- **Names** come from Sonnet, which reads the chat (your first messages and Claude's first replies, the latest ones, and Claude Code's own title) and says what it is making or doing, in 1 to 7 words: "Spring sale invite email", "Checkout retry bug fix", not just "Spring sale". It fixes a name your voice typing misheard when the chat spells it right elsewhere. If Sonnet does not answer, the name is a short form of Claude Code's own title. Names are kept unique across open chats.
-- **Colours** are the eight `/color` choices, least-used first, random between equals, so open chats look different.
+## More on the panel
 
-## New chats tidy themselves
-
-You do not have to type anything for new chats. Once Claude has given a chat its **2nd reply**, a chat that has no name or no colour gives itself the missing ones, using the same rules (Sonnet's name, kept unique; the least-used colour). One-question chats are left as they are. The name costs one small Sonnet call (about 1,500 words in, a few words out, about 3 seconds), on the chat's own login. You will see two short lines in that chat, as if you had typed them: `/rename <name>` and `/color <colour>`.
-
-![The same chat twice. After Claude's 1st reply it has no name and no colour. After the 2nd reply tidy has run /rename Duplicate Stripe webhook question and /color purple, and the name shows on the prompt line with a ✦ at its end](docs/new-chat.png)
-
-After `/clear` the chat is about something new. Claude Code carries the old name over; if tidy chose that name, the chat names itself again after the new conversation's 2nd reply. A name you typed with `/rename` or picked in the ✦ panel stays through `/clear`. Tidy keeps a list of the names it chose (one small file per conversation in `~/.claude/tidy/given/`); names it gave before 0.6.3 are not on it, so those stay too.
-
-Why after the 2nd reply and not at the start: a chat usually starts with a question, not a project name; by the 2nd reply there is enough to say what it is doing. To change the number, edit `AFTER_REPLIES` in `hooks/register.tsx`.
-
-## What is this chat? Click ✦
-
-A chat with a name and a colour shows a small ✦ joined to its name on the prompt's top line (`── ✦ Spring houseplant sale email ─`). Click it for what that chat is about, read by Sonnet (the picture at the top of this page):
-
-- **Asked**: what you asked for, in a sentence.
-- **Building**: the thing being made, when that says more than the ask.
-- **Now**: where it stands, with Claude (working, waiting on you, or done) and each helper agent it has running, live.
-- **On you**: what waits on you (a question, a choice, a yes).
-- **Next**: what is left after that.
-- **Rename to**: three names that fit; click one to rename the chat.
-
-Click ✦ again to close it. The keyboard stays in your prompt. Opening it again within a few minutes, with nothing new in the chat, shows the same read at once.
-
-It always opens on the side. Claude Code seats a panel a plugin opens on a click only in a window at least 144 columns wide, unless you have opened that panel yourself before. So the very first time in a narrower window a row shows above the prompt with **Open the side panel**: press it once, and from then on ✦ opens the panel straight away, in every chat. Closing the panel with Claude Code's own ✕ (the grey bar on top) resets that; closing it with ✦ doesn't.
-
-**Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`).
-
-Why a ✦ and not the name itself: Claude Code draws the name and keeps clicks on it; the line right beside it is free. A very long name gets its ✦ at the right end instead. The ✦ needs the fullscreen layout (`"tui": "fullscreen"` in settings), as clicks do.
+- **Under the three things:** **Next** says what is left after that, and **Rename to** offers three names that fit: click one to rename the chat. When the thing being made says more than the ask, a **Building** line shows too. Sonnet reads the chat to fill the panel.
+- **Opening it again** within a few minutes, with nothing new in the chat, shows the same read at once.
+- **It always opens on the side.** Claude Code seats a panel a plugin opens on a click only in a window at least 144 columns wide, unless you have opened that panel yourself before. So the very first time in a narrower window a row shows above the prompt with **Open the side panel**: press it once, and from then on ✦ opens the panel straight away, in every chat. Closing the panel with Claude Code's own ✕ (the grey bar on top) resets that; closing it with ✦ doesn't.
+- **Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`).
+- **Why a ✦ and not the name itself:** Claude Code draws the name and keeps clicks on it; the line right beside it is free. A long name gets its ✦ at the right end instead, as in the first picture.
 
 ## How `/tidy` works, and what it will not do
 
@@ -71,8 +78,6 @@ In any other terminal (Ghostty, iTerm, tmux, an editor's terminal) nothing is ty
 ## Good to know
 
 - **Installing while chats are open:** Claude Code asks each open chat "Turn on the plugin tidy@...? It was installed while this session was open." Pick "Turn it on" to get `/tidy` in that chat, or run `/reload-plugins` there later. Chats you open after installing have it straight away.
-- **It stays out of the conversation.** `/tidy` writes nothing into the chat you type it in, so that chat's Claude never sees it and carries on with what it was doing. Its notes are toasts in the corner.
-- **It never waits.** Typed mid-reply, it runs at once; it does not queue behind the reply.
 - **One run at a time.** A second `/tidy` while one is working says so and leaves the first to finish.
 - **Its own files** live in `~/.claude/tidy/`: `last.json` (what the last run did), `log.txt`, and, while it runs, a lock, `mailbox.json` and `seen/` (one empty file per chat that has seen the mailbox).
 - **See the plan without typing anything:** `python3 -I worker/tidy.py --dry-run` from the plugin's folder.
@@ -106,7 +111,7 @@ The first run may ask macOS to let Terminal control Terminal; allow it.
 - `worker/tidy.py` finds the chats, reads what the namer needs, plans, types and checks (`--dry-run` prints the plan and types nothing; `--self <chat id>` says what one chat lacks; `--context <chat id>` what Sonnet reads; `--mail <chat id>` gives one chat its share of the running `/tidy`)
 - `tests/test_tidy.py` checks the safety rules and what the namer reads: `python3 -I tests/test_tidy.py`
 - `tests/tidy.test.tsx` checks naming after the 2nd reply, the ✦, the one-time row, the side panel, renaming and the panel settings: `claude plugin test .`
-- `docs/` the pictures on this page: real tidy screens (Claude Code 2.1.351, tidy 0.6.3) from test chats on made-up conversations
+- `docs/` the pictures on this page: real tidy screens (Claude Code 2.1.351, tidy 0.6.3) from test chats on made-up conversations, with the marks drawn on top
 
 ## License
 
