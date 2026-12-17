@@ -7,7 +7,7 @@
     {
       "name": "tidy",
       "source": "./",
-      "description": "Gives every Claude Code chat a name that says what it is doing, and its own colour. New chats name themselves; /tidy names every open chat that has none; click the \u2726 beside a chat's name to see what it is working on."
+      "description": "Every Claude Code chat gets two things: it renames itself automatically, and clicking the \u2726 by its name shows what you asked, where it stands, and what's waiting on you."
     }
   ]
 }
