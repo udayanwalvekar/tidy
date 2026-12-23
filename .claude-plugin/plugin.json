@@ -1,7 +1,7 @@
 {
   "name": "tidy",
-  "version": "0.6.3",
-  "description": "Every Claude Code chat gets two things: it renames itself automatically, and clicking the \u2726 by its name shows what you asked, where it stands, and what's waiting on you.",
+  "version": "0.7.0",
+  "description": "Every Claude Code chat gets two things: it renames itself automatically, and clicking the ✦ by its name shows what you asked, where it stands, and what's waiting on you.",
   "author": {
     "name": "Udayan Walvekar"
   },
@@ -11,8 +11,8 @@
     "panel_sections": {
       "type": "string",
       "title": "Panel sections",
-      "description": "What the \u2726 panel shows, in this order. Any of: asked, building, now, on_you, next, rename. Leave one out to hide it.",
-      "default": "asked, building, now, on_you, next, rename"
+      "description": "What the ✦ panel shows, in this order. Any of: messages (from Telepathy, if you have it), asked, building, now, on_you, next, rename. Leave one out to hide it.",
+      "default": "messages, asked, building, now, on_you, next, rename"
     },
     "own_sections": {
       "type": "string",

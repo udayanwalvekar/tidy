@@ -22,13 +22,25 @@ You don't type anything. After Claude's 2nd reply, tidy gives the chat a short n
 
 ![A chat tidy named "Spring houseplant sale email", with a "Click here" mark on the ✦ at the start of its name on the prompt line, and the side panel that click opens, with Asked, Now and On you marked 1, 2 and 3, then Next and three names to pick from](docs/click-to-see.png)
 
-Once a chat has its name and colour, a ✦ sits by the name. Click it and a side panel opens with three things:
+A ✦ sits by the chat's name, from the moment the chat opens (grey until the chat has a colour). Click it and a side panel opens with three things:
 
 1. **Asked**: what you asked for, in a sentence.
 2. **Now**: where it stands: Claude working, waiting on you or done, and any helper agents it has running, live.
 3. **On you**: what's waiting on you (a question, a choice, a yes).
 
 Click ✦ again to close it. The keyboard stays in your prompt.
+
+## With Telepathy
+
+![A chat with 2 in amber beside the ✦ on the prompt line, and the side panel open: Messages on top with a question from Kabir and a heads-up from Meera's agent, each with Read, Reply, Ask Claude and Later, then Asked, Building and Now; an arrow to the ✦ says 2 new messages: click here](docs/with-telepathy.png)
+
+[Telepathy](https://github.com/udayanwalvekar/telepathy) lets your Claude and your teammates' Claudes message each other. With both installed there is one place to look, the ✦:
+
+- When someone writes, a number appears beside the ✦ and a short line says who it is.
+- Click ✦: their messages are on top, with Read, Reply, Ask Claude and Later, and what the chat is about is under them.
+- Nothing stands above your prompt any more.
+
+Nothing to set up. Either one works without the other. This needs a Telepathy newer than 0.1.14; up to that one it keeps its cards above the prompt, and the ✦ stays where it is.
 
 ## Install
 
@@ -60,8 +72,9 @@ claude plugin install tidy --marketplace udayanwalvekar/tidy
 - **Under the three things:** **Next** says what is left after that, and **Rename to** offers three names that fit: click one to rename the chat. When the thing being made says more than the ask, a **Building** line shows too. Sonnet reads the chat to fill the panel.
 - **Opening it again** within a few minutes, with nothing new in the chat, shows the same read at once.
 - **It always opens on the side.** Claude Code seats a panel a plugin opens on a click only in a window at least 144 columns wide, unless you have opened that panel yourself before. So the very first time in a narrower window a row shows above the prompt with **Open the side panel**: press it once, and from then on ✦ opens the panel straight away, in every chat. Closing the panel with Claude Code's own ✕ (the grey bar on top) resets that; closing it with ✦ doesn't.
-- **Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`).
-- **Why a ✦ and not the name itself:** Claude Code draws the name and keeps clicks on it; the line right beside it is free. A long name gets its ✦ at the right end instead, as in the first picture.
+- **Make it yours** in `/config` (search "panel"): *Panel sections* picks which of `messages, asked, building, now, on_you, next, rename` show, in your order; *Your own panel sections* adds questions Sonnet answers too, as `Title: question`, several split by `|` (`Risks: what could go wrong? | Cost: what has this cost so far?`). `messages` is Telepathy's; leave it out and Telepathy shows its cards above the prompt.
+- **Why a ✦ and not the name itself:** Claude Code draws the name and keeps clicks on it; the line right beside it is free. A long name gets its ✦ at the right end instead, as in the first picture; there is no room for a number there, so the ✦ turns amber when a message waits.
+- **If the ✦ is gone:** you folded what is above the prompt (ctrl+x ctrl+a, or its `[-]`), and Claude Code hides everything beside the prompt with it. Click "plugin panel hidden", or press ctrl+x ctrl+a again.
 
 ## How `/tidy` works, and what it will not do
 
@@ -94,10 +107,12 @@ On older Claude Code (8 Dec, tidy 0.6.1): its tests pass unchanged on 2.1.333, 2
 
 On Claude Code's stable release (9 Dec, tidy 0.6.2, 2.1.332): tests pass on 2.1.332 and 2.1.340. On 2.1.332, in a hidden test terminal 135 columns wide, a new chat named itself ("Goa weekend beach picks") after its 2nd reply and took a colour; ✦ opened the side panel; clicking a suggested name renamed the chat; typing `/clear` reached tidy (checked with a marker file, on 2.1.340 too). After `/clear` and a new topic, a chat tidy had named took a new name ("Black cat name pick" became "First marathon tips"), and a name typed with `/rename` stayed, on 2.1.332 and 2.1.340 (tidy 0.6.3).
 
+On 23 Dec (tidy 0.7.0): tests pass on 2.1.352 (stable that day) and 2.1.357, and passed on 2.1.333 before the last fixes. On 2.1.352 and 2.1.357, in hidden test terminals 100 to 149 columns wide, with made-up messages: the ✦ was there before the chat had a name and stayed on its line under cards one to four rows tall (on 0.6.3 any card above the prompt took it away); the number followed the messages; in the panel, Read, Reply, Ask Claude and Later worked. What was typed in the reply box went only there, for a second reply too; with text already waiting in the prompt, Claude Code keeps the keyboard there, and the box says to press ctrl+x tab first.
+
 ## Needs
 
 - macOS. Terminal tabs are typed into through AppleScript; chats in any other terminal set their own name and colour (see above)
-- Claude Code 2.1.332 or later: the stable release works, not only the newest. On 2.1.332 the panel's **Now** can say working or done but not that Claude waits on you, and Sonnet's replies come without Claude Code's structured-output check (tidy reads them either way). Update with `claude update`. On 2.1.333 to 2.1.336, a click on a suggested name can now and then be missed while the panel redraws (click again), and on 2.1.332 and 2.1.333 a chat that turns tidy on after it started may need a restart to get it.
+- Claude Code 2.1.333 or later: the stable release works, not only the newest. Update with `claude update`. On 2.1.333 to 2.1.336, a click on a suggested name can now and then be missed while the panel redraws (click again), and on 2.1.333 a chat that turns tidy on after it started may need a restart to get it.
 - `python3` (Homebrew or the Xcode command line tools)
 - For the ✦: Claude Code's fullscreen layout (`"tui": "fullscreen"` in settings), as clicks need it
 
@@ -108,10 +123,11 @@ The first run may ask macOS to let Terminal control Terminal; allow it.
 - `hooks/register.tsx` registers `/tidy`, asks Sonnet for names, starts the worker, shows the notes, tidies a chat after its 2nd reply, takes the chat's share from the mailbox, draws the ✦ and the panel
 - `hooks/namer.ts` the prompt Sonnet gets and what is done with its answer; where the ✦ goes
 - `hooks/chip.tsx` the ✦ itself, which hears the click
+- `hooks/tall.tsx` measures what stands above the prompt, so the ✦ stays on its line
 - `worker/tidy.py` finds the chats, reads what the namer needs, plans, types and checks (`--dry-run` prints the plan and types nothing; `--self <chat id>` says what one chat lacks; `--context <chat id>` what Sonnet reads; `--mail <chat id>` gives one chat its share of the running `/tidy`)
 - `tests/test_tidy.py` checks the safety rules and what the namer reads: `python3 -I tests/test_tidy.py`
-- `tests/tidy.test.tsx` checks naming after the 2nd reply, the ✦, the one-time row, the side panel, renaming and the panel settings: `claude plugin test .`
-- `docs/` the pictures on this page: real tidy screens (Claude Code 2.1.351, tidy 0.6.3) from test chats on made-up conversations, with the marks drawn on top
+- `tests/tidy.test.tsx` checks naming after the 2nd reply, the ✦, the one-time row, the side panel, Telepathy's messages in it, renaming and the panel settings: `claude plugin test .`
+- `docs/` the pictures on this page: real tidy screens (Claude Code 2.1.351, tidy 0.6.3) from test chats on made-up conversations, with the marks drawn on top; `with-telepathy.png` is Claude Code 2.1.357, tidy 0.7.0
 
 ## License
 
