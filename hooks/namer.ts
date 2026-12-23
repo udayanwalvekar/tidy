@@ -158,7 +158,8 @@ export function parseReading(text: string): Reading | null {
 // pill or hear clicks on it (its letters stay on top), but the rule's dashes beside it give way
 // (8 Dec 2026, read off a hidden terminal). So the click target is a ✦ joined to the pill's
 // left, in the same colour (Claude Code's own theme names for the eight chat colours, which give
-// exactly its codes), and at its right end when a long name leaves no room on the left.
+// exactly its codes), and at its right end when a long name leaves no room on the left. A chat
+// with no name yet has no pill: the ✦ stands alone where the pill will come.
 export const CHAT_COLOURS = ['red', 'orange', 'blue', 'green', 'yellow', 'purple', 'pink', 'cyan']
 const MARK = '✦'
 
@@ -181,18 +182,55 @@ export function chipPlace(
   name: string,
   floatColumns: number,
   does: 'open' | 'close' = 'open',
-): { text: string; hot: string; right: number } {
-  const width = cells(name) + 2 // the pill: a space either side
+  count = '', // how many messages wait, beside the ✦
+): { text: string; hot: string; count: string; hotCount: string; lit: boolean; right: number } {
+  const width = name ? cells(name) + 2 : 0 // the pill: a space either side
+  const badge = count ? ` ${count} ` : ''
   // "  ✦ " joined to the pill's left, and under the pointer " ✦ open " (or " ✦ close ") in its
-  // place (same right edge, so it grows to the left); the widest must fit.
-  if (width + 1 + 9 <= floatColumns) return { text: `  ${MARK} `, hot: ` ${MARK} ${does} `, right: width + 1 }
-  return { text: MARK, hot: MARK, right: 0 } // a long name: on the last dash, after the pill
+  // place (same right edge, so it grows to the left); the widest must fit. A count never moves it:
+  // there is always room for one beside the plain ✦, and under the pointer it gives way if need be.
+  if (width + 1 + 9 <= floatColumns)
+    return {
+      text: `  ${MARK} `,
+      hot: ` ${MARK} ${does} `,
+      count: badge,
+      hotCount: width + 1 + 9 + badge.length <= floatColumns ? badge : '',
+      lit: false,
+      right: width + 1,
+    }
+  // A long name: on the last dash, after the pill. One cell, so no number fits: the ✦ itself turns
+  // amber while something waits, and is never replaced (it is what he is told to click).
+  return { text: MARK, hot: MARK, count: '', hotCount: '', lit: count !== '', right: 0 }
 }
 
+// What another plugin drew, as the plain text in it: a count on its badge, or nothing at all when
+// that plugin isn't there (Claude Code answers an empty Box for a component nobody draws).
+export function textOf(tree: unknown): string {
+  if (typeof tree === 'string' || typeof tree === 'number') return String(tree)
+  if (Array.isArray(tree)) return tree.map(textOf).join('')
+  if (!tree || typeof tree !== 'object') return ''
+  const t = tree as { children?: unknown; props?: { children?: unknown } }
+  return textOf(t.children ?? t.props?.children)
+}
+
+// The box to type in that another plugin's drawing holds, by its key; '' when it has none.
+export function inputIn(tree: unknown): string {
+  if (Array.isArray(tree)) return tree.map(inputIn).find(Boolean) ?? ''
+  if (!tree || typeof tree !== 'object') return ''
+  const t = tree as { type?: unknown; key?: unknown; children?: unknown; props?: { key?: unknown; children?: unknown } }
+  if (t.type === 'Input') return String(t.key ?? t.props?.key ?? 'input')
+  return inputIn(t.children ?? t.props?.children)
+}
+
+// A badge as the ✦ shows it: a number up to 99, or "!" for trouble. Anything else is no badge.
+export const badgeOf = (tree: unknown): string => {
+  const t = textOf(tree).trim()
+  return /^([1-9]\d?|!)$/.test(t) ? t : /^\d{3,}$/.test(t) ? '99' : ''
+}
 
 // His panel, as his plugin options set it: the sections in order, and sections of his own
 // ("Title: question", several split by "|"). Unknown names are skipped; none known: the default.
-export const SECTIONS = ['asked', 'building', 'now', 'on_you', 'next', 'rename'] as const
+export const SECTIONS = ['messages', 'asked', 'building', 'now', 'on_you', 'next', 'rename'] as const
 export type Section = (typeof SECTIONS)[number]
 
 export function panelSections(raw: unknown): Section[] {

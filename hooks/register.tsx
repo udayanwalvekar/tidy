@@ -1,8 +1,8 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderChildren } from 'claude-code'
+import type { EngineInterface, Register, RenderChildren, RenderElement } from 'claude-code'
 
 import type { Label, Live, Panel } from '../types'
-import { CHAT_COLOURS, SCHEMA, SYSTEM, chipPlace, namerPrompt, ownSections, panelSections, parseReading, uniqueName } from './namer'
+import { CHAT_COLOURS, SCHEMA, SYSTEM, badgeOf, chipPlace, inputIn, namerPrompt, ownSections, panelSections, parseReading, textOf, uniqueName } from './namer'
 import type { Context, Reading, Section } from './namer'
 
 // Also, on its own: once Claude has given a chat its 2nd reply, a chat with no name or no
@@ -25,6 +25,12 @@ import type { Context, Reading, Section } from './namer'
 //
 // The panel: a click on the chat's name on the prompt's top rule (no command: his call, 8 Dec 2026) opens a pane beside
 // the chat with what this chat is building and names that fit it; a press renames.
+//
+// Telepathy (messages between teammates' agents, github.com/udayanwalvekar/telepathy), when it is
+// here too, has no place of its own on the screen: its count stands on the ✦ and its messages come
+// first in the panel. Each draws its own part inside the other's hook, live ($.ui.render), so
+// neither keeps a copy of the other's state and either can come or go. tidy says it has room by
+// answering `tidy.seat`; without that answer Telepathy shows its cards above the prompt.
 const PYTHONS = ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
 const WATCH_MS = 11 * 60 * 1000
 const EVERY_MS = 5000
@@ -75,6 +81,20 @@ const live = atom(
   { state: 'idle', waitingFor: '', agents: [], at: 0 } as Live,
   { shape: 'live-2' },
 )
+
+// No ✦ in this chat (a screen reader is on, say): there is nowhere for another plugin's count to
+// stand. Set only once it has had time to show, never while the chat opens: what is written then is
+// lost when Claude Code starts the session, and a drawing already under way keeps its old answer.
+const starless = atom({ plugin: 'tidy', key: 'starless' } as const, false)
+const STAR_MS = 6000
+let starSeen = false
+let starAwaited = false
+async function awaitStar($: EngineInterface): Promise<void> {
+  if (starSeen || starAwaited) return
+  starAwaited = true
+  await $.clock.sleep(STAR_MS)
+  if (!starSeen) await update($, starless, () => true)
+}
 
 async function findPython($: EngineInterface): Promise<string> {
   for (const p of PYTHONS) {
@@ -364,6 +384,7 @@ async function refreshLive($: EngineInterface): Promise<void> {
   }
 }
 
+const NOTHING_YET = 'Nothing to say about this chat yet: send it a message first.'
 let reading = false
 let askSeq = 0
 const ASK_MS = 20000
@@ -422,7 +443,7 @@ async function readThisChat($: EngineInterface): Promise<void> {
     const got = empty ? null : await readChat($, ctx, ctx.taken ?? [])
     if (g !== gen) return // the conversation was swapped meanwhile: this read is for the old one
     if (!got) {
-      const why = empty ? 'Nothing to read yet: send this chat a message first.' : 'Sonnet did not answer.'
+      const why = empty ? NOTHING_YET : 'Sonnet did not answer.'
       await update($, panel, (p): Panel => ({ ...p, status: 'failed', why }))
       return
     }
@@ -460,6 +481,37 @@ async function closePanel($: EngineInterface): Promise<void> {
 
 type Els = ReturnType<EngineInterface['ui']['resolve']>
 
+// ---------- Telepathy's part of the panel ----------
+
+// Its count, for the ✦; '' when it isn't here or nothing waits. Only from inside a drawing.
+async function waiting($: EngineInterface): Promise<string> {
+  if (!sections.includes('messages')) return ''
+  return badgeOf(await $.ui.render({ plugin: 'telepathy', component: 'badge', props: {} }).catch(() => null))
+}
+
+// Its messages, laid out for this width; null when there is nothing to show.
+async function messages($: EngineInterface, columns: number, isFocused: boolean): Promise<RenderElement | null> {
+  if (!sections.includes('messages')) return null
+  const tree = await $.ui.render({ plugin: 'telepathy', component: 'messages', props: { columns, isFocused } }).catch(() => null)
+  box = inputIn(tree)
+  return tree && textOf(tree) ? tree : null
+}
+
+// The box to type in that is on the panel now, if any. Only the plugin that opened a panel may give
+// it the keyboard, so after a press that brought a new box up tidy does: typing would otherwise land
+// in Claude's prompt, and Enter would send it to Claude. Claude Code says no while the prompt holds
+// text of his; the box is told it has no keys then (`isFocused`), and says what to press.
+let box = ''
+async function giveKeys($: EngineInterface, before: string): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    if (box && box !== before) {
+      await $.ui.open({ id: PANE, title: 'This chat', focus: true }).catch(() => undefined)
+      return
+    }
+    await $.clock.sleep(50) // the press's own work, then the redraw
+  }
+}
+
 // The house look (ccd's /usage): sky = working, amber = waits on him, teal = done, violet =
 // something to press; the chat's own colour for its title. Section heads are solid bars across
 // the panel, like a GUI's section headers ("proper GUI inside TUI", his words, 8 Dec 2026).
@@ -478,10 +530,10 @@ function ago(ms: number): string {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
 }
 
-// The side panel: the chat's name, then the sections he chose, in his order (by default what he
-// asked for, what is being built, where it stands with Claude and each helper live, what waits on
+// The side panel: the chat's name, then the sections he chose, in his order (by default the
+// messages Telepathy has for him, what he asked for, what is being built, where it stands with Claude and each helper live, what waits on
 // him, what is next, names to rename it to), then sections of his own.
-function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, columns: number) {
+function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, columns: number, from: { tree: RenderElement | null; count: string }) {
   const { Box, Text, Button } = els
   const chat = CHAT_COLOURS.includes(l.colour) ? `${l.colour}_FOR_SUBAGENTS_ONLY` : 'claude'
   const reading = p.status === 'reading' || (p.status === 'empty' && !p.asked)
@@ -513,7 +565,9 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
       <Text color={TEAL}>✓ Claude is done · your turn</Text>
     )
 
+  const mail = from.tree ? block('messages', `Messages${from.count ? ` · ${from.count}` : ''}`, from.tree, from.count !== '') : null
   const one = (s: Section): RenderChildren => {
+    if (s === 'messages') return mail
     if (s === 'asked') return p.asked ? block(s, 'Asked', <Text>{p.asked}</Text>) : null
     if (s === 'building') return p.building ? block(s, 'Building', <Text>{p.building}</Text>) : null
     if (s === 'now')
@@ -582,9 +636,10 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1} backgroundColor={SURFACE} flexGrow={1}>
       <Box flexDirection="row" justifyContent="space-between" gap={2}>
-        <Text bold color={chat} wrap="truncate-end">{`● ${l.name || 'No name yet'}`}</Text>
+        <Text bold color={l.name ? chat : undefined} wrap="truncate-end">{`● ${l.name || 'No name yet'}`}</Text>
         {quiet(reading ? 'reading…' : p.readAt ? ago(now.at - p.readAt) : '')}
       </Box>
+      {reading || p.status === 'failed' ? mail : null}
       {reading ? (
         <Box marginTop={1}>
           <Text color={SKY}>◐ Sonnet is reading this chat…</Text>
@@ -592,7 +647,7 @@ function body(els: Els, $: EngineInterface, l: Label, p: Panel, now: Live, colum
       ) : p.status === 'failed' ? (
         <Box marginTop={1} flexDirection="row" gap={2}>
           {quiet(p.why)}
-          <Button key="retry" variant="primary" label="Retry" onPress={() => readThisChat($)} />
+          {p.why === NOTHING_YET ? null : <Button key="retry" variant="primary" label="Retry" onPress={() => readThisChat($)} />}
         </Box>
       ) : (
         [...sections.map(one), ...mine]
@@ -623,6 +678,23 @@ function askRow(els: Els, $: EngineInterface, l: Label, columns: number) {
 }
 
 // ---------- hooks ----------
+
+// What is above the prompt was folded away when last drawn.
+let folded = false
+// The rows it takes now, whichever plugin's they are: its height, or the most it may have (a taller
+// one scrolls inside them), which shrinks as he types more lines. Claude Code places a floating drawing from the top of them, so without this a card lifts
+// the ✦ off the prompt's line and out of sight.
+let above = 0
+let tall = 0
+let tallest = Infinity
+const LOADED = performance.now() // tells a measure of an earlier load of this module from a new one
+function setAbove($: EngineInterface, rows: number) {
+  tall = rows
+  const on = Math.min(tall, tallest)
+  if (on === above) return
+  above = on
+  $.ui.invalidate('ui.render')
+}
 
 // The conversation under this chat changed (/clear, /resume, /branch, /rewind): forget the old one's name and panel.
 async function startAfresh($: EngineInterface): Promise<void> {
@@ -735,8 +807,9 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.message', async ($, e, next) => {
-    const data = e.data as { open?: boolean } | null
+    const data = e.data as { open?: boolean; rows?: number } | null
     if (e.module.endsWith('chip.tsx') && data?.open) void openPanel($).catch(() => undefined)
+    if (e.module.endsWith('tall.tsx') && data?.rows) setAbove($, data.rows)
     return next(e)
   })
 
@@ -744,30 +817,76 @@ export const register: Register = (on, options) => {
     // The terminal alone: its prompt's top rule is where the name is drawn.
     if (e.surface !== 'terminal') return next(e)
     const l = await read($, label)
-    if (!l.name || !CHAT_COLOURS.includes(l.colour)) return next(e)
-    // Never hidden and never moved: it is the only way in. (While the one-time row shows above
-    // the prompt, the ✦ floats a row above the line; whether that row really drew can't be
-    // known here, and a ✦ placed for it would sink into the message box when it didn't.)
+    starSeen = true
+    if (await read($, starless)) $.clock.after(0, () => void update($, starless, () => false).catch(() => undefined))
+    // There from the chat's first second, named or not (grey until it has a colour): never hidden
+    // and never moved, whatever card stands above the prompt: it is the only way in.
     const shown = (await read($, panel)).shown
-    const { text, hot, right } = chipPlace(l.name, e.props.floatColumns, shown === 'none' ? 'open' : 'close')
+    const { right, ...chip } = chipPlace(l.name, e.props.floatColumns, shown === 'none' ? 'open' : 'close', await waiting($))
+    const bg = CHAT_COLOURS.includes(l.colour) ? `${l.colour}_FOR_SUBAGENTS_ONLY` : 'inactive'
     const { Box, Client } = $.ui.resolve(e)
     return (
       <Box width={0}>
-        <Box position="absolute" anchor="above" bottom={-2} right={right}>
-          <Client key="chip" module="./chip.tsx" props={{ text, hot, bg: `${l.colour}_FOR_SUBAGENTS_ONLY` }} />
+        <Box position="absolute" anchor="above" bottom={-2 - above} right={right}>
+          <Client key="chip" module="./chip.tsx" props={{ ...chip, bg, badge: AMBER }} />
         </Box>
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) =>
-    body($.ui.resolve(e), $, await read($, label), await read($, panel), await read($, live), e.props.bodyColumns),
+    body($.ui.resolve(e), $, await read($, label), await read($, panel), await read($, live), e.props.bodyColumns, {
+      // Inside the panel's own padding and a section's indent.
+      tree: await messages($, Math.max(16, e.props.bodyColumns - 5), e.props.isFocused),
+      count: await waiting($),
+    }),
   )
 
+  // Telepathy asks, from inside its own drawing: is there a ✦ here, and a panel that shows messages?
+  on('ui.render', { plugin: 'tidy', component: 'seat' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || !sections.includes('messages') || e.viewport?.isFullscreen === false) return next(e)
+    $.clock.after(0, () => void awaitStar($).catch(() => undefined))
+    if (await read($, starless)) return next(e)
+    const { Text } = $.ui.resolve(e)
+    return <Text>yes</Text>
+  })
+
+  // One of its buttons, in tidy's panel: if that brought up a box to type in, the panel takes the keys.
+  on('ui.press', { plugin: 'telepathy', component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    const before = box
+    const done = await next(e)
+    $.clock.after(0, () => void giveKeys($, before))
+    return done
+  }).catch(($, e, next) => next(e))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    // Folding what is above the prompt (its [-], or ctrl+x ctrl+a) takes the ✦ with it: Claude Code
+    // draws nothing beside the prompt while it is folded. A mod can't undo that, so say how to.
+    if (e.surface === 'terminal' && e.props.isCollapsed !== folded) {
+      folded = e.props.isCollapsed
+      if (folded) $.ui.toast('Folding that row hides the ✦ too. Click “plugin panel hidden” to bring both back.', { timeoutMs: 10_000 })
+    }
     const p = await read($, panel)
     if (p.shown !== 'ask' || e.props.hasSurvey) return next(e)
     return askRow($.ui.resolve(e), $, await read($, label), e.viewport?.columns ?? e.props.bodyColumns)
+  })
+
+  // Every plugin's row above the prompt, stacked: measured where it is drawn.
+  on('ui.render', { component: 'AbovePromptList' }, async ($, e, next) => {
+    const rows = await next(e)
+    if (e.surface !== 'terminal') return rows
+    tallest = e.props.maxRows
+    $.clock.after(0, () => setAbove($, e.props.rows.length ? tall : 0))
+    if (!e.props.rows.length) return rows
+    const { Box, Client } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {rows}
+        <Box position="absolute" top={0} bottom={0} right={0} width={1}>
+          <Client key="tall" module="./tall.tsx" props={{ loaded: LOADED }} />
+        </Box>
+      </Box>
+    )
   })
 
   on('command.run', { command: 'tidy' }, async $ => {

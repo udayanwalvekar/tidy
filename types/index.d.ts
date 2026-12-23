@@ -38,6 +38,18 @@ export type Live = {
 
 declare module 'claude-code' {
   interface PluginState {
-    tidy: { label: Shaped<Label>; panel: Shaped<Panel>; live: Shaped<Live> }
+    tidy: {
+      label: Shaped<Label>
+      panel: Shaped<Panel>
+      live: Shaped<Live>
+      // The ✦ can't be drawn in this chat.
+      starless: boolean
+    }
+  }
+  interface PluginComponents {
+    // Drawn (the word "yes") only when tidy has a ✦ and a panel here to show messages in.
+    tidy: { seat: Record<string, never> }
+    // Telepathy's, drawn by it: how many messages wait, and the messages themselves.
+    telepathy: { badge: Record<string, never>; messages: { columns: number; isFocused: boolean } }
   }
 }

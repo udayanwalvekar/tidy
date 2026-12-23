@@ -4,7 +4,9 @@ import type { ClientModule } from 'claude-code'
 // own colours (black on the chat's colour). Under the pointer it turns over (dark, the ✦ in the
 // chat's colour) and says "open" (or "close"), so it reads as a button; a terminal can't change the mouse
 // cursor itself. A left click that comes up on it tells the hooks module, which opens the panel.
-type Props = { text: string; hot: string; bg: string }
+// When messages wait, their count stands beside it in amber (the panel's "waits on you" colour), or
+// the ✦ itself is amber where a number doesn't fit.
+type Props = { text: string; hot: string; count: string; hotCount: string; lit: boolean; bg: string; badge: string }
 type State = { hot: boolean }
 
 const Chip: ClientModule<Props, State> = (props, surface) => {
@@ -21,13 +23,24 @@ const Chip: ClientModule<Props, State> = (props, surface) => {
     // A press that comes up off the mark (dragged away) opens nothing.
     if (e.type === 'up' && e.button === 'left' && !off) surface.post({ open: true })
   })
-  return surface.state?.hot ? (
-    <Text bold color={props.bg} backgroundColor="#111111">
-      {props.hot}
-    </Text>
-  ) : (
-    <Text color="inverseText" backgroundColor={props.bg}>
-      {props.text}
+  const hot = surface.state?.hot ?? false
+  const count = hot ? props.hotCount : props.count
+  return (
+    <Text>
+      {hot ? (
+        <Text bold color={props.bg} backgroundColor="#111111">
+          {props.hot}
+        </Text>
+      ) : (
+        <Text color={props.lit ? '#111111' : 'inverseText'} backgroundColor={props.lit ? props.badge : props.bg}>
+          {props.text}
+        </Text>
+      )}
+      {count ? (
+        <Text bold color="#111111" backgroundColor={props.badge}>
+          {count}
+        </Text>
+      ) : null}
     </Text>
   )
 }
